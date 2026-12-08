@@ -1,0 +1,40 @@
+# Create the token Secret first:
+#   claude setup-token
+#   kubectl create secret generic claude-code --from-literal=token=<token>
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: dev-setup
+data:
+  setup.sh: |
+    #!/bin/sh
+    set -eu
+    git config --global user.name "Rex Session"
+    git config --global init.defaultBranch main
+    echo "setup ran at $(date -u)" >> "$HOME/setup.log"
+---
+apiVersion: rex.rnakamine.github.io/v1alpha1
+kind: RexSession
+metadata:
+  name: dev
+spec:
+  repo:
+    url: https://github.com/octocat/Hello-World.git
+  setupScript:
+    name: dev-setup
+    key: setup.sh
+  claudeCode:
+    oauthTokenSecretRef:
+      name: claude-code
+      key: token
+  storage:
+    size: 5Gi
+  resources:
+    requests:
+      cpu: 250m
+      memory: 512Mi
+    limits:
+      memory: 4Gi
+  idle:
+    timeout: 30m
+    waitingTimeout: 10m

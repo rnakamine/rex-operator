@@ -1,0 +1,4 @@
+## Append samples of your project ##
+resources:
+- rex_v1alpha1_rexsession.yaml
+# +kubebuilder:scaffold:manifestskustomizesamples
