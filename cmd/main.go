@@ -68,7 +68,8 @@ func main() {
 	var tlsOpts []func(*tls.Config)
 	flag.StringVar(&metricsAddr, "metrics-bind-address", "0", "The address the metrics endpoint binds to. "+
 		"Use :8443 for HTTPS or :8080 for HTTP, or leave as 0 to disable the metrics service.")
-	flag.StringVar(&images.Session, "session-image", envOr("SESSION_IMAGE", "ghcr.io/rnakamine/rex-operator/session:latest"),
+	flag.StringVar(&images.Session, "session-image",
+		envOr("SESSION_IMAGE", "ghcr.io/rnakamine/rex-operator/session:latest"),
 		"Default image for RexSessions that set no image.")
 	flag.StringVar(&images.Agent, "agent-image", envOr("AGENT_IMAGE", "ghcr.io/rnakamine/rex-operator/agent:latest"),
 		"Image of the activity agent sidecar.")

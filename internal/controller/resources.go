@@ -25,6 +25,10 @@ const (
 
 	uid = 1000
 
+	rexBinary    = "rex"
+	rexContainer = "rex"
+	rexUser      = "rex"
+
 	homeDir      = "/home/rex"
 	workspaceDir = "/workspace"
 	rexRunDir    = "/run/rex"
@@ -120,7 +124,7 @@ fi
 
 func rexServerScript(rs *rexv1alpha1.RexSession) string {
 	args := []string{
-		"rex", "server", "run",
+		rexBinary, "server", "run",
 		"--listen", rexSocket,
 		// Loopback only: reachable through kubectl port-forward, not from the Pod network.
 		"--extra-listen", fmt.Sprintf("http://127.0.0.1:%d", loopbackPort), "--allow-anonymous",
@@ -141,7 +145,7 @@ func rexServerScript(rs *rexv1alpha1.RexSession) string {
 func sessionEnv(rs *rexv1alpha1.RexSession) []corev1.EnvVar {
 	env := []corev1.EnvVar{
 		{Name: "HOME", Value: homeDir},
-		{Name: "USER", Value: "rex"},
+		{Name: "USER", Value: rexUser},
 		{Name: "REX_RUNTIME_DIR", Value: rexRunDir},
 	}
 	if ref := rs.Spec.ClaudeCode.OAuthTokenSecretRef; ref != nil {
@@ -165,7 +169,7 @@ func sessionEnv(rs *rexv1alpha1.RexSession) []corev1.EnvVar {
 
 func restrictedSecurityContext() *corev1.SecurityContext {
 	return &corev1.SecurityContext{
-		AllowPrivilegeEscalation: ptr.To(false),
+		AllowPrivilegeEscalation: new(false),
 		Capabilities:             &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
 	}
 }
@@ -233,7 +237,7 @@ func desiredPod(rs *rexv1alpha1.RexSession, img Images) *corev1.Pod {
 		agentMounts = append(agentMounts, tsMount)
 		agentArgs = append(agentArgs, "--tailscaled-socket", tsSocket)
 		sc := restrictedSecurityContext()
-		sc.ReadOnlyRootFilesystem = ptr.To(true)
+		sc.ReadOnlyRootFilesystem = new(true)
 		initContainers = append(initContainers, corev1.Container{
 			Name:          "tailscale",
 			Image:         img.Tailscale,
@@ -277,14 +281,14 @@ func desiredPod(rs *rexv1alpha1.RexSession, img Images) *corev1.Pod {
 	pod := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{Name: podName(rs), Namespace: rs.Namespace, Labels: labels(rs)},
 		Spec: corev1.PodSpec{
-			AutomountServiceAccountToken: ptr.To(false),
-			EnableServiceLinks:           ptr.To(false),
+			AutomountServiceAccountToken: new(false),
+			EnableServiceLinks:           new(false),
 			Hostname:                     rs.Name,
 			SecurityContext: &corev1.PodSecurityContext{
 				RunAsUser:           ptr.To[int64](uid),
 				RunAsGroup:          ptr.To[int64](uid),
 				FSGroup:             ptr.To[int64](uid),
-				RunAsNonRoot:        ptr.To(true),
+				RunAsNonRoot:        new(true),
 				FSGroupChangePolicy: ptr.To(corev1.FSGroupChangeOnRootMismatch),
 				SeccompProfile:      &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault},
 			},
@@ -292,7 +296,7 @@ func desiredPod(rs *rexv1alpha1.RexSession, img Images) *corev1.Pod {
 			TerminationGracePeriodSeconds: ptr.To[int64](30),
 			InitContainers:                initContainers,
 			Containers: []corev1.Container{{
-				Name:            "rex",
+				Name:            rexContainer,
 				Image:           image,
 				ImagePullPolicy: rs.Spec.ImagePullPolicy,
 				Command:         []string{"/bin/sh", "-c", rexServerScript(rs)},
@@ -303,7 +307,7 @@ func desiredPod(rs *rexv1alpha1.RexSession, img Images) *corev1.Pod {
 				Ports:           []corev1.ContainerPort{{Name: "rex-loopback", ContainerPort: loopbackPort}},
 				ReadinessProbe: &corev1.Probe{
 					ProbeHandler: corev1.ProbeHandler{Exec: &corev1.ExecAction{
-						Command: []string{"rex", "-S", rexSocket, "--autostart=false", "server", "status"},
+						Command: []string{rexBinary, "-S", rexSocket, "--autostart=false", "server", "status"},
 					}},
 					PeriodSeconds:  10,
 					TimeoutSeconds: 5,

@@ -85,7 +85,7 @@ func (r *RexSessionReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 
 	var result ctrl.Result
 	if rs.Spec.Suspend {
-		result, err = r.reconcileSuspended(ctx, rs, pod, now)
+		err = r.reconcileSuspended(ctx, rs, pod, now)
 	} else {
 		result, err = r.reconcileRunning(ctx, rs, pod, now)
 	}
@@ -128,7 +128,9 @@ func (r *RexSessionReconciler) ensurePVC(ctx context.Context, rs *rexv1alpha1.Re
 	return false, r.Create(ctx, pvc)
 }
 
-func (r *RexSessionReconciler) reconcileSuspended(ctx context.Context, rs *rexv1alpha1.RexSession, pod *corev1.Pod, now time.Time) (ctrl.Result, error) {
+func (r *RexSessionReconciler) reconcileSuspended(
+	ctx context.Context, rs *rexv1alpha1.RexSession, pod *corev1.Pod, now time.Time,
+) error {
 	st := &rs.Status
 	if reason := rs.Annotations[annotationSuspendReason]; reason != "" {
 		st.SuspendReason = reason
@@ -150,12 +152,12 @@ func (r *RexSessionReconciler) reconcileSuspended(ctx context.Context, rs *rexv1
 		setCondition(rs, rexv1alpha1.ConditionSuspended, metav1.ConditionFalse, "PodTerminating", "Waiting for the Pod to stop")
 		if pod.DeletionTimestamp.IsZero() {
 			if err := r.Delete(ctx, pod); client.IgnoreNotFound(err) != nil {
-				return ctrl.Result{}, err
+				return err
 			}
 			r.event(rs, corev1.EventTypeNormal, "Suspending", "Suspend", "Deleting Pod %s, keeping PVC %s (%s)", pod.Name, claimName(rs), st.SuspendReason)
 		}
 		// The Pod watch brings us back once it is gone.
-		return ctrl.Result{}, nil
+		return nil
 	}
 
 	if st.Phase != rexv1alpha1.PhaseSuspended {
@@ -165,7 +167,7 @@ func (r *RexSessionReconciler) reconcileSuspended(ctx context.Context, rs *rexv1
 	st.Phase = rexv1alpha1.PhaseSuspended
 	st.PodName = ""
 	setCondition(rs, rexv1alpha1.ConditionSuspended, metav1.ConditionTrue, st.SuspendReason, "The Pod is deleted and the PVC is kept")
-	return ctrl.Result{}, nil
+	return nil
 }
 
 func (r *RexSessionReconciler) reconcileRunning(ctx context.Context, rs *rexv1alpha1.RexSession, pod *corev1.Pod, now time.Time) (ctrl.Result, error) {

@@ -24,7 +24,7 @@ func (f *fakeRex) Call(_ context.Context, method string, params any, out any) er
 	case "session.list":
 		resp = map[string]any{"sessions": []rexSession{{SessionID: "session:1", Label: "main"}}}
 	case "session.list_blocks":
-		var blocks []rexBlock
+		blocks := make([]rexBlock, 0, len(f.screens))
 		for id := range f.screens {
 			blocks = append(blocks, rexBlock{BlockID: id, CreatorName: terminalCreator})
 		}
