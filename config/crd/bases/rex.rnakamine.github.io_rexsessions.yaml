@@ -43,8 +43,9 @@ spec:
     name: v1alpha1
     schema:
       openAPIV3Schema:
-        description: RexSession is a Rex server in a Pod with persistent storage that
-          suspends when idle.
+        description: |-
+          RexSession is one Rex session, served by its own Rex server in its own Pod, with
+          persistent storage. It suspends when idle.
         properties:
           apiVersion:
             description: |-
@@ -66,40 +67,10 @@ spec:
           spec:
             description: RexSessionSpec defines the desired state of RexSession.
             properties:
-              claudeCode:
-                description: claudeCode configures Claude Code subscription auth.
-                properties:
-                  oauthTokenSecretRef:
-                    description: |-
-                      oauthTokenSecretRef points to the token from `claude setup-token`,
-                      injected as CLAUDE_CODE_OAUTH_TOKEN.
-                    properties:
-                      key:
-                        description: The key of the secret to select from.  Must be
-                          a valid secret key.
-                        type: string
-                      name:
-                        default: ""
-                        description: |-
-                          Name of the referent.
-                          This field is effectively required, but due to backwards compatibility is
-                          allowed to be empty. Instances of this type with an empty value here are
-                          almost certainly wrong.
-                          More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
-                        type: string
-                      optional:
-                        description: Specify whether the Secret or its key must be
-                          defined
-                        type: boolean
-                    required:
-                    - key
-                    type: object
-                    x-kubernetes-map-type: atomic
-                type: object
               env:
                 description: |-
-                  env for the Rex server and every program it runs.
-                  ANTHROPIC_API_KEY is rejected: sessions use subscription auth only.
+                  env for the Rex server and every program it runs, such as coding agent
+                  credentials from a Secret. Variables the operator blocks (--blocked-env) are rejected.
                 items:
                   description: EnvVar represents an environment variable present in
                     a Container.
@@ -257,12 +228,9 @@ spec:
                   - name
                   type: object
                 type: array
-                x-kubernetes-validations:
-                - message: ANTHROPIC_API_KEY is not allowed; use claudeCode.oauthTokenSecretRef
-                  rule: self.all(e, e.name != 'ANTHROPIC_API_KEY')
               envFrom:
-                description: envFrom for the Rex server. The operator still forces
-                  ANTHROPIC_API_KEY to empty.
+                description: envFrom for the Rex server. Blocked variables are forced
+                  to empty.
                 items:
                   description: EnvFromSource represents the source of a set of ConfigMaps
                     or Secrets
@@ -336,8 +304,9 @@ spec:
                   image
                 type: string
               repo:
-                description: repo is cloned into /workspace once, when the directory
-                  does not exist yet.
+                description: |-
+                  repo is cloned into /workspace once, when the directory does not exist yet.
+                  The Rex session starts in the clone.
                 properties:
                   dir:
                     description: dir is the directory under /workspace. Defaults to
@@ -441,8 +410,8 @@ spec:
                 type: object
                 x-kubernetes-map-type: atomic
               storage:
-                description: storage for the PVC that holds /home/rex (including ~/.claude)
-                  and /workspace.
+                description: storage for the PVC that holds /home/rex (agent settings
+                  and credentials) and /workspace.
                 properties:
                   size:
                     anyOf:
@@ -629,7 +598,7 @@ spec:
               podName:
                 type: string
               programs:
-                description: programs reported with OSC 7501, such as Claude Code
+                description: programs reported with OSC 7501, such as a coding agent
                   waiting for permission.
                 items:
                   properties:
@@ -660,6 +629,11 @@ spec:
                 x-kubernetes-list-type: atomic
               resumedAt:
                 format: date-time
+                type: string
+              session:
+                description: |-
+                  session is the label of the Rex session in the Pod. It equals metadata.name;
+                  it is set once the server reports the session, so clients can attach to it.
                 type: string
               suspendReason:
                 type: string

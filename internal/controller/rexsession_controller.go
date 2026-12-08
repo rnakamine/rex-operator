@@ -19,6 +19,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -39,9 +40,12 @@ import (
 // RexSessionReconciler reconciles a RexSession object
 type RexSessionReconciler struct {
 	client.Client
-	Scheme       *runtime.Scheme
-	Recorder     recorder.EventRecorder
-	Images       Images
+	Scheme   *runtime.Scheme
+	Recorder recorder.EventRecorder
+	Images   Images
+	// BlockedEnv are variables a RexSession may not set, such as API keys that would
+	// move a coding agent from a subscription to pay-per-use billing.
+	BlockedEnv   []string
 	Prober       AgentProber
 	PollInterval time.Duration
 	Now          func() time.Time
@@ -84,6 +88,18 @@ func (r *RexSessionReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	}
 
 	var result ctrl.Result
+	if found := blockedEnvInSpec(rs, r.BlockedEnv); len(found) > 0 {
+		setCondition(rs, rexv1alpha1.ConditionSpecValid, metav1.ConditionFalse, "BlockedEnv",
+			fmt.Sprintf("spec.env sets %v, which this operator does not allow", found))
+		if pod == nil {
+			rs.Status.Phase = rexv1alpha1.PhaseFailed
+		}
+		// A running Pod is left alone; the spec change would only apply at the next resume anyway.
+		rs.Status.ObservedGeneration = rs.Generation
+		return ctrl.Result{}, r.Status().Patch(ctx, rs, client.MergeFrom(orig))
+	}
+	meta.RemoveStatusCondition(&rs.Status.Conditions, rexv1alpha1.ConditionSpecValid)
+
 	if rs.Spec.Suspend {
 		err = r.reconcileSuspended(ctx, rs, pod, now)
 	} else {
@@ -141,6 +157,7 @@ func (r *RexSessionReconciler) reconcileSuspended(
 	meta.RemoveStatusCondition(&st.Conditions, rexv1alpha1.ConditionPodOutdated)
 	st.Programs = nil
 	st.Endpoints = nil
+	st.Session = ""
 	if st.Activity != nil {
 		st.Activity.AttachedClients = 0
 		st.Activity.IdleDeadline = nil
@@ -172,7 +189,7 @@ func (r *RexSessionReconciler) reconcileSuspended(
 
 func (r *RexSessionReconciler) reconcileRunning(ctx context.Context, rs *rexv1alpha1.RexSession, pod *corev1.Pod, now time.Time) (ctrl.Result, error) {
 	st := &rs.Status
-	desired := desiredPod(rs, r.Images)
+	desired := desiredPod(rs, r.Images, r.BlockedEnv)
 
 	if pod != nil && !pod.DeletionTimestamp.IsZero() {
 		// A previous suspend is still finishing; the new Pod needs the same name and PVC.
@@ -288,6 +305,10 @@ func (r *RexSessionReconciler) observeActivity(ctx context.Context, rs *rexv1alp
 	st.Activity.WaitingSince = nil
 	if !as.WaitingSince.IsZero() {
 		st.Activity.WaitingSince = &metav1.Time{Time: as.WaitingSince}
+	}
+	st.Session = ""
+	if slices.Contains(as.Sessions, rs.Name) {
+		st.Session = rs.Name
 	}
 	st.Programs = nil
 	for _, p := range as.Programs {

@@ -10,9 +10,10 @@ import (
 
 // fakeRex answers the API calls the observer makes from fixed data.
 type fakeRex struct {
-	clients []rexClient
-	screens map[string]string
-	records map[string][]rexProgramRecord
+	noSession bool
+	clients   []rexClient
+	screens   map[string]string
+	records   map[string][]rexProgramRecord
 }
 
 func (f *fakeRex) Call(_ context.Context, method string, params any, out any) error {
@@ -22,7 +23,11 @@ func (f *fakeRex) Call(_ context.Context, method string, params any, out any) er
 	case "client.list":
 		resp = map[string]any{"clients": f.clients}
 	case "session.list":
-		resp = map[string]any{"sessions": []rexSession{{SessionID: "session:1", Label: "main"}}}
+		var sessions []rexSession
+		if !f.noSession {
+			sessions = []rexSession{{SessionID: "session:1", Label: "main"}}
+		}
+		resp = map[string]any{"sessions": sessions}
 	case "session.list_blocks":
 		blocks := make([]rexBlock, 0, len(f.screens))
 		for id := range f.screens {
@@ -79,14 +84,14 @@ func TestObserver(t *testing.T) {
 		t.Fatalf("an unchanged screen is not activity: %+v", st)
 	}
 
-	rex.records = map[string][]rexProgramRecord{"block:a": {{State: "working", App: "claude-code", UpdatedAt: now}}}
+	rex.records = map[string][]rexProgramRecord{"block:a": {{State: "working", App: "coding-agent", UpdatedAt: now}}}
 	st = step(time.Minute)
 	if st.AgentState != StateWorking || !st.LastActivityTime.Equal(now) {
 		t.Fatalf("a working program is activity: %+v", st)
 	}
 
 	blockedAt := now.Add(30 * time.Second)
-	rex.records["block:a"] = []rexProgramRecord{{State: "blocked", Kind: "permission", App: "claude-code", UpdatedAt: blockedAt}}
+	rex.records["block:a"] = []rexProgramRecord{{State: "blocked", Kind: "permission", App: "coding-agent", UpdatedAt: blockedAt}}
 	st = step(time.Minute)
 	if st.AgentState != StateWaiting || !st.WaitingSince.Equal(blockedAt) {
 		t.Fatalf("a blocked program waits since its report: %+v", st)
@@ -112,5 +117,27 @@ func TestObserver(t *testing.T) {
 	st = step(time.Minute)
 	if !st.WaitingSince.Equal(now) {
 		t.Fatalf("output in a terminal without status holds the session: %+v", st)
+	}
+}
+
+func TestObserverEnsuresSession(t *testing.T) {
+	rex := &fakeRex{noSession: true, screens: map[string]string{}}
+	o := NewObserver(rex)
+	created := 0
+	o.EnsureSession = func(context.Context) error {
+		created++
+		rex.noSession = false
+		return nil
+	}
+	o.Poll(context.Background())
+	if created != 1 {
+		t.Fatalf("created %d sessions, want 1", created)
+	}
+	if st := o.Status(); len(st.Sessions) != 1 || st.Sessions[0] != "main" {
+		t.Fatalf("sessions = %v", st.Sessions)
+	}
+	o.Poll(context.Background())
+	if created != 1 {
+		t.Fatalf("an existing session must not be created again")
 	}
 }

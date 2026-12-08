@@ -43,11 +43,12 @@ type RexSessionSpec struct {
 	// +optional
 	Resources corev1.ResourceRequirements `json:"resources,omitempty"`
 
-	// storage for the PVC that holds /home/rex (including ~/.claude) and /workspace.
+	// storage for the PVC that holds /home/rex (agent settings and credentials) and /workspace.
 	// +optional
 	Storage StorageSpec `json:"storage,omitempty"`
 
 	// repo is cloned into /workspace once, when the directory does not exist yet.
+	// The Rex session starts in the clone.
 	// +optional
 	Repo *RepoSpec `json:"repo,omitempty"`
 
@@ -55,17 +56,12 @@ type RexSessionSpec struct {
 	// +optional
 	SetupScript *corev1.ConfigMapKeySelector `json:"setupScript,omitempty"`
 
-	// claudeCode configures Claude Code subscription auth.
+	// env for the Rex server and every program it runs, such as coding agent
+	// credentials from a Secret. Variables the operator blocks (--blocked-env) are rejected.
 	// +optional
-	ClaudeCode ClaudeCodeSpec `json:"claudeCode,omitempty"`
-
-	// env for the Rex server and every program it runs.
-	// ANTHROPIC_API_KEY is rejected: sessions use subscription auth only.
-	// +optional
-	// +kubebuilder:validation:XValidation:rule="self.all(e, e.name != 'ANTHROPIC_API_KEY')",message="ANTHROPIC_API_KEY is not allowed; use claudeCode.oauthTokenSecretRef"
 	Env []corev1.EnvVar `json:"env,omitempty"`
 
-	// envFrom for the Rex server. The operator still forces ANTHROPIC_API_KEY to empty.
+	// envFrom for the Rex server. Blocked variables are forced to empty.
 	// +optional
 	EnvFrom []corev1.EnvFromSource `json:"envFrom,omitempty"`
 
@@ -100,13 +96,6 @@ type RepoSpec struct {
 	// +optional
 	// +kubebuilder:validation:Pattern=`^[A-Za-z0-9._-]+$`
 	Dir string `json:"dir,omitempty"`
-}
-
-type ClaudeCodeSpec struct {
-	// oauthTokenSecretRef points to the token from `claude setup-token`,
-	// injected as CLAUDE_CODE_OAUTH_TOKEN.
-	// +optional
-	OAuthTokenSecretRef *corev1.SecretKeySelector `json:"oauthTokenSecretRef,omitempty"`
 }
 
 type IdleSpec struct {
@@ -181,6 +170,8 @@ const (
 	ConditionPodOutdated = "PodOutdated"
 	// ConditionActivityKnown is false when the operator cannot read activity from the Pod.
 	ConditionActivityKnown = "ActivityKnown"
+	// ConditionSpecValid is false when the spec sets a blocked environment variable.
+	ConditionSpecValid = "SpecValid"
 )
 
 // RexSessionStatus defines the observed state of RexSession.
@@ -200,6 +191,11 @@ type RexSessionStatus struct {
 	// +optional
 	PodName string `json:"podName,omitempty"`
 
+	// session is the label of the Rex session in the Pod. It equals metadata.name;
+	// it is set once the server reports the session, so clients can attach to it.
+	// +optional
+	Session string `json:"session,omitempty"`
+
 	// +optional
 	ClaimName string `json:"claimName,omitempty"`
 
@@ -210,7 +206,7 @@ type RexSessionStatus struct {
 	// +optional
 	Activity *Activity `json:"activity,omitempty"`
 
-	// programs reported with OSC 7501, such as Claude Code waiting for permission.
+	// programs reported with OSC 7501, such as a coding agent waiting for permission.
 	// +optional
 	// +listType=atomic
 	Programs []ProgramStatus `json:"programs,omitempty"`
@@ -292,7 +288,8 @@ type ProgramStatus struct {
 // +kubebuilder:printcolumn:name="Tailnet",type=string,JSONPath=`.status.endpoints.tailnet`,priority=1
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 
-// RexSession is a Rex server in a Pod with persistent storage that suspends when idle.
+// RexSession is one Rex session, served by its own Rex server in its own Pod, with
+// persistent storage. It suspends when idle.
 type RexSession struct {
 	metav1.TypeMeta `json:",inline"`
 

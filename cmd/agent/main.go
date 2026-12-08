@@ -24,6 +24,8 @@ func main() {
 		interval  = flag.Duration("interval", 10*time.Second, "how often to poll the Rex server")
 		tsSocket  = flag.String("tailscaled-socket", "", "tailscaled LocalAPI socket, to report the tailnet name")
 		logFormat = flag.String("log-format", "text", "text or json")
+		label     = flag.String("session-label", "", "create a Rex session with this label whenever the server has none")
+		cwd       = flag.String("session-cwd", "/workspace", "working directory of the session's first shell")
 	)
 	flag.Parse()
 
@@ -36,7 +38,14 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
 
-	obs := agent.NewObserver(agent.CLI{Binary: *rexBin, Server: *server})
+	cli := agent.CLI{Binary: *rexBin, Server: *server}
+	obs := agent.NewObserver(cli)
+	if *label != "" {
+		obs.EnsureSession = func(ctx context.Context) error {
+			log.Info("creating session", "label", *label, "cwd", *cwd)
+			return cli.NewSession(ctx, *label, *cwd)
+		}
+	}
 	if *tsSocket != "" {
 		obs.Tailnet = agent.TailnetName(*tsSocket)
 	}

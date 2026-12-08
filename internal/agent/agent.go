@@ -5,6 +5,7 @@ package agent
 import (
 	"context"
 	"crypto/sha256"
+	"sort"
 	"sync"
 	"time"
 )
@@ -20,7 +21,9 @@ type Status struct {
 	AgentState   string    `json:"agentState"`
 	WaitingSince time.Time `json:"waitingSince,omitzero"`
 	Programs     []Program `json:"programs,omitempty"`
-	TailnetName  string    `json:"tailnetName,omitempty"`
+	// Sessions are the labels of the Rex sessions on the server.
+	Sessions    []string `json:"sessions,omitempty"`
+	TailnetName string   `json:"tailnetName,omitempty"`
 }
 
 type Program struct {
@@ -57,6 +60,10 @@ type Observer struct {
 	Tailnet func(context.Context) (string, error)
 	Now     func() time.Time
 
+	// EnsureSession, when set, creates the Pod's one Rex session whenever the server has none:
+	// on first start, and after the user closed it.
+	EnsureSession func(context.Context) error
+
 	mu         sync.Mutex
 	started    time.Time
 	blocks     map[string]*blockState
@@ -83,6 +90,12 @@ func (o *Observer) Status() Status {
 // Poll reads the server once and updates the status.
 func (o *Observer) Poll(ctx context.Context) {
 	snap, err := o.snapshot(ctx)
+	if err == nil && len(snap.sessions) == 0 && o.EnsureSession != nil {
+		err = o.EnsureSession(ctx)
+		if err == nil {
+			snap, err = o.snapshot(ctx)
+		}
+	}
 
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -267,7 +280,14 @@ func (o *Observer) apply(now time.Time, s snapshot) {
 		waitingSince = maxTime(o.started, latestRecord, o.lastClient, latestQuiet)
 	}
 
+	sessions := make([]string, 0, len(s.sessions))
+	for _, label := range s.sessions {
+		sessions = append(sessions, label)
+	}
+	sort.Strings(sessions)
+
 	o.status = Status{
+		Sessions:         sessions,
 		ObservedTime:     now,
 		ServerUp:         true,
 		LastActivityTime: o.lastActive,

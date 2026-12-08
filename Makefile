@@ -159,7 +159,7 @@ AGENT_IMG ?= rex-operator-agent:dev
 KIND_CLUSTER_NAME ?= rex
 
 .PHONY: docker-build-session
-docker-build-session: ## Build the default session image (Rex server + Claude Code).
+docker-build-session: ## Build the default session image (Rex server + coding agent CLIs).
 	$(CONTAINER_TOOL) build -t ${SESSION_IMG} images/session
 
 .PHONY: docker-build-agent

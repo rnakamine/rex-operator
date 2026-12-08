@@ -20,6 +20,7 @@ import (
 	"crypto/tls"
 	"flag"
 	"os"
+	"strings"
 	"time"
 
 	// Import all Kubernetes client auth plugins (e.g. Azure, GCP, OIDC, etc.)
@@ -63,6 +64,7 @@ func main() {
 	var probeAddr string
 	var images controller.Images
 	var pollInterval time.Duration
+	var blockedEnv string
 	var secureMetrics bool
 	var enableHTTP2 bool
 	var tlsOpts []func(*tls.Config)
@@ -75,6 +77,8 @@ func main() {
 		"Image of the activity agent sidecar.")
 	flag.StringVar(&images.Tailscale, "tailscale-image", envOr("TAILSCALE_IMAGE", "tailscale/tailscale:stable"),
 		"Image of the Tailscale sidecar.")
+	flag.StringVar(&blockedEnv, "blocked-env", envOr("BLOCKED_ENV", "ANTHROPIC_API_KEY"),
+		"Comma-separated environment variables RexSessions may not set; they are also forced to empty.")
 	flag.DurationVar(&pollInterval, "poll-interval", 30*time.Second, "How often to read activity from running sessions.")
 	flag.StringVar(&probeAddr, "health-probe-bind-address", ":8081", "The address the probe endpoint binds to.")
 	flag.BoolVar(&enableLeaderElection, "leader-elect", false,
@@ -198,6 +202,7 @@ func main() {
 		Scheme:       mgr.GetScheme(),
 		Recorder:     mgr.GetEventRecorder("rex-operator"),
 		Images:       images,
+		BlockedEnv:   splitList(blockedEnv),
 		PollInterval: pollInterval,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "rexsession")
@@ -226,4 +231,14 @@ func envOr(key, def string) string {
 		return v
 	}
 	return def
+}
+
+func splitList(s string) []string {
+	var out []string
+	for _, v := range strings.Split(s, ",") {
+		if v = strings.TrimSpace(v); v != "" {
+			out = append(out, v)
+		}
+	}
+	return out
 }

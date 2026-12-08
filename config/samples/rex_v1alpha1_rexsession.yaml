@@ -1,6 +1,6 @@
-# Create the token Secret first:
-#   claude setup-token
-#   kubectl create secret generic claude-code --from-literal=token=<token>
+# Put coding agent credentials in a Secret; every key becomes an environment variable.
+# For example, for Claude Code with a subscription (token from `claude setup-token`):
+#   hack/set-secret-key.sh agent-credentials CLAUDE_CODE_OAUTH_TOKEN
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -23,10 +23,10 @@ spec:
   setupScript:
     name: dev-setup
     key: setup.sh
-  claudeCode:
-    oauthTokenSecretRef:
-      name: claude-code
-      key: token
+  envFrom:
+  - secretRef:
+      name: agent-credentials
+      optional: true
   storage:
     size: 5Gi
   resources:

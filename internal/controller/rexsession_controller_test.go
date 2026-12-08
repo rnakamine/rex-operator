@@ -97,6 +97,7 @@ var _ = Describe("RexSession Controller", func() {
 			Client:       k8sClient,
 			Scheme:       k8sClient.Scheme(),
 			Images:       Images{Session: "session:test", Agent: "agent:test", Tailscale: "tailscale:test"},
+			BlockedEnv:   []string{"ANTHROPIC_API_KEY"},
 			Prober:       prober,
 			PollInterval: 30 * time.Second,
 			Now:          func() time.Time { return now },
@@ -104,9 +105,11 @@ var _ = Describe("RexSession Controller", func() {
 		rs := &rexv1alpha1.RexSession{
 			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},
 			Spec: rexv1alpha1.RexSessionSpec{
-				ClaudeCode: rexv1alpha1.ClaudeCodeSpec{OAuthTokenSecretRef: &corev1.SecretKeySelector{
-					LocalObjectReference: corev1.LocalObjectReference{Name: "claude"}, Key: "token",
-				}},
+				Env: []corev1.EnvVar{{Name: "AGENT_TOKEN", ValueFrom: &corev1.EnvVarSource{
+					SecretKeyRef: &corev1.SecretKeySelector{
+						LocalObjectReference: corev1.LocalObjectReference{Name: "agent-credentials"}, Key: "token",
+					},
+				}}},
 				Idle: rexv1alpha1.IdleSpec{
 					Timeout:        &metav1.Duration{Duration: 30 * time.Minute},
 					WaitingTimeout: &metav1.Duration{Duration: 5 * time.Minute},
@@ -128,14 +131,16 @@ var _ = Describe("RexSession Controller", func() {
 		rex := pod.Spec.Containers[0]
 		Expect(rex.Image).To(Equal("session:test"))
 		Expect(rex.Command[2]).To(ContainSubstring("--extra-listen http://127.0.0.1:7296"))
-		Expect(rex.Env).To(ContainElement(HaveField("Name", "CLAUDE_CODE_OAUTH_TOKEN")))
-		Expect(rex.Env).To(ContainElement(corev1.EnvVar{Name: "ANTHROPIC_API_KEY", Value: ""}))
+		Expect(rex.Command[2]).To(ContainSubstring("--max-sessions 1"))
+		Expect(rex.Env).To(ContainElement(HaveField("Name", "AGENT_TOKEN")))
+		Expect(rex.Env[len(rex.Env)-1]).To(Equal(corev1.EnvVar{Name: "ANTHROPIC_API_KEY", Value: ""}))
 		Expect(rex.VolumeMounts).To(ContainElements(
 			corev1.VolumeMount{Name: volData, SubPath: "home", MountPath: "/home/rex"},
 			corev1.VolumeMount{Name: volData, SubPath: "workspace", MountPath: "/workspace"},
 		))
 		Expect(pod.Spec.InitContainers).To(HaveLen(2))
 		Expect(pod.Spec.InitContainers[1].Name).To(Equal("agent"))
+		Expect(pod.Spec.InitContainers[1].Args).To(ContainElements("--session-label", name, "--session-cwd", "/workspace"))
 
 		rs := getSession()
 		Expect(rs.Status.ClaimName).To(Equal(name + "-data"))
@@ -169,10 +174,27 @@ var _ = Describe("RexSession Controller", func() {
 		Expect(k8sClient.Create(ctx, rs)).To(MatchError(ContainSubstring("at most 58 characters")))
 	})
 
-	It("rejects ANTHROPIC_API_KEY in env", func() {
+	It("refuses to start with a blocked variable in env", func() {
 		rs := getSession()
 		rs.Spec.Env = []corev1.EnvVar{{Name: "ANTHROPIC_API_KEY", Value: "sk-ant-x"}}
-		Expect(k8sClient.Update(ctx, rs)).To(MatchError(ContainSubstring("ANTHROPIC_API_KEY is not allowed")))
+		Expect(k8sClient.Update(ctx, rs)).To(Succeed())
+		reconcileOnce()
+
+		_, err := getPod()
+		Expect(apierrors.IsNotFound(err)).To(BeTrue())
+		rs = getSession()
+		Expect(rs.Status.Phase).To(Equal(rexv1alpha1.PhaseFailed))
+		Expect(rs.Status.Conditions).To(ContainElement(And(
+			HaveField("Type", rexv1alpha1.ConditionSpecValid), HaveField("Status", metav1.ConditionFalse),
+		)))
+	})
+
+	It("reports the Rex session once the agent sees it", func() {
+		reconcileOnce()
+		markReady(now)
+		prober.status = agent.Status{ServerUp: true, LastActivityTime: now, AgentState: agent.StateNone, Sessions: []string{name}}
+		reconcileOnce()
+		Expect(getSession().Status.Session).To(Equal(name))
 	})
 
 	It("suspends by deleting the Pod and resumes on the same PVC", func() {
@@ -248,7 +270,7 @@ var _ = Describe("RexSession Controller", func() {
 		markReady(now.Add(-time.Hour))
 		prober.status = agent.Status{
 			ServerUp: true, LastActivityTime: now, AgentState: agent.StateWaiting, WaitingSince: now.Add(-6 * time.Minute),
-			Programs: []agent.Program{{App: "claude-code", State: "blocked", Kind: "permission", UpdatedAt: now.Add(-6 * time.Minute)}},
+			Programs: []agent.Program{{App: "coding-agent", State: "blocked", Kind: "permission", UpdatedAt: now.Add(-6 * time.Minute)}},
 		}
 		reconcileOnce()
 		rs := getSession()

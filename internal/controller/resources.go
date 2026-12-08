@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"path"
+	"slices"
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
@@ -54,6 +55,14 @@ type Images struct {
 	Session   string
 	Agent     string
 	Tailscale string
+}
+
+// sessionCwd is where the session's first shell starts: the clone, if there is one.
+func sessionCwd(rs *rexv1alpha1.RexSession) string {
+	if rs.Spec.Repo != nil {
+		return path.Join(workspaceDir, repoDir(rs.Spec.Repo))
+	}
+	return workspaceDir
 }
 
 func claimName(rs *rexv1alpha1.RexSession) string { return rs.Name + "-data" }
@@ -130,6 +139,8 @@ func rexServerScript(rs *rexv1alpha1.RexSession) string {
 		"--extra-listen", fmt.Sprintf("http://127.0.0.1:%d", loopbackPort), "--allow-anonymous",
 		// Info logs every API call, including the readiness probe and the agent's polls.
 		"--log-format", "text", "--log-level", "warn",
+		// One RexSession is one Rex session; the agent creates it.
+		"--max-sessions", "1",
 	}
 	var wait string
 	if rs.Spec.Tailscale != nil {
@@ -142,17 +153,11 @@ func rexServerScript(rs *rexv1alpha1.RexSession) string {
 	return wait + "exec " + strings.Join(args, " ") + "\n"
 }
 
-func sessionEnv(rs *rexv1alpha1.RexSession) []corev1.EnvVar {
+func sessionEnv(rs *rexv1alpha1.RexSession, blocked []string) []corev1.EnvVar {
 	env := []corev1.EnvVar{
 		{Name: "HOME", Value: homeDir},
 		{Name: "USER", Value: rexUser},
 		{Name: "REX_RUNTIME_DIR", Value: rexRunDir},
-	}
-	if ref := rs.Spec.ClaudeCode.OAuthTokenSecretRef; ref != nil {
-		env = append(env, corev1.EnvVar{
-			Name:      "CLAUDE_CODE_OAUTH_TOKEN",
-			ValueFrom: &corev1.EnvVarSource{SecretKeyRef: ref},
-		})
 	}
 	if repo := rs.Spec.Repo; repo != nil {
 		env = append(env,
@@ -162,9 +167,22 @@ func sessionEnv(rs *rexv1alpha1.RexSession) []corev1.EnvVar {
 		)
 	}
 	env = append(env, rs.Spec.Env...)
-	// env wins over envFrom, so a key in a referenced Secret cannot switch Claude Code to API billing.
-	env = append(env, corev1.EnvVar{Name: "ANTHROPIC_API_KEY", Value: ""})
+	// env wins over envFrom, so a blocked key inside a referenced Secret or ConfigMap stays empty.
+	for _, name := range blocked {
+		env = append(env, corev1.EnvVar{Name: name, Value: ""})
+	}
 	return env
+}
+
+// blockedEnvInSpec returns the blocked variables that spec.env sets.
+func blockedEnvInSpec(rs *rexv1alpha1.RexSession, blocked []string) []string {
+	var found []string
+	for _, e := range rs.Spec.Env {
+		if slices.Contains(blocked, e.Name) {
+			found = append(found, e.Name)
+		}
+	}
+	return found
 }
 
 func restrictedSecurityContext() *corev1.SecurityContext {
@@ -174,7 +192,7 @@ func restrictedSecurityContext() *corev1.SecurityContext {
 	}
 }
 
-func desiredPod(rs *rexv1alpha1.RexSession, img Images) *corev1.Pod {
+func desiredPod(rs *rexv1alpha1.RexSession, img Images, blockedEnv []string) *corev1.Pod {
 	image := rs.Spec.Image
 	if image == "" {
 		image = img.Session
@@ -207,7 +225,7 @@ func desiredPod(rs *rexv1alpha1.RexSession, img Images) *corev1.Pod {
 		prepareMounts = append(prepareMounts, corev1.VolumeMount{Name: volSetup, MountPath: setupDir, ReadOnly: true})
 	}
 
-	env := sessionEnv(rs)
+	env := sessionEnv(rs, blockedEnv)
 	initContainers := []corev1.Container{{
 		Name:            "prepare",
 		Image:           image,
@@ -220,7 +238,10 @@ func desiredPod(rs *rexv1alpha1.RexSession, img Images) *corev1.Pod {
 		SecurityContext: restrictedSecurityContext(),
 	}}
 
-	agentArgs := []string{"--rex-server", rexSocket, fmt.Sprintf("--listen=:%d", agentPort)}
+	agentArgs := []string{
+		"--rex-server", rexSocket, fmt.Sprintf("--listen=:%d", agentPort),
+		"--session-label", rs.Name, "--session-cwd", sessionCwd(rs),
+	}
 	agentMounts := []corev1.VolumeMount{{Name: volRexRun, MountPath: rexRunDir}}
 
 	if ts := rs.Spec.Tailscale; ts != nil {
