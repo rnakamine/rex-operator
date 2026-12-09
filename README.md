@@ -16,8 +16,6 @@ sleeps when nobody uses it.
 Opening a new session on the rex-server is all it takes: its first pane creates the RexSession,
 waits for the worker and attaches. A suspended pane says so; pressing Enter resumes the worker.
 
-Design decisions, trade-offs and open concerns are in [docs/decisions.md](docs/decisions.md).
-
 ## How it works
 
 ```
