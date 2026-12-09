@@ -112,7 +112,7 @@ func TestObserver(t *testing.T) {
 
 	rex.sessions["session:b"] = append(rex.sessions["session:b"], "block:b2")
 	rex.screens["block:b2"] = "building..."
-	st = step(time.Minute)
+	step(time.Minute)
 	rex.screens["block:b2"] = "building... done"
 	st = step(time.Minute)
 	if !st["b"].WaitingSince.Equal(now) {

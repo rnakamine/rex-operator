@@ -76,7 +76,8 @@ func main() {
 		envOr("WORKER_IMAGE", "ghcr.io/rnakamine/rex-operator/worker:latest"),
 		"Worker image for RexSessions whose spec and namespace defaults set none.")
 	flag.DurationVar(&defaults.IdleTimeout, "default-idle-timeout", 30*time.Minute, "Default spec.idle.timeout.")
-	flag.DurationVar(&defaults.WaitingTimeout, "default-waiting-timeout", 10*time.Minute, "Default spec.idle.waitingTimeout.")
+	flag.DurationVar(&defaults.WaitingTimeout, "default-waiting-timeout", 10*time.Minute,
+		"Default spec.idle.waitingTimeout.")
 	flag.DurationVar(&defaults.Retention, "default-retention", 30*24*time.Hour,
 		"Default spec.retention: how long a closed session is kept before it is deleted with its PVC. 0 keeps it.")
 	flag.StringVar(&rexServerService, "rex-server-service", "rex-server",

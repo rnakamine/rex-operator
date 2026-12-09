@@ -70,13 +70,15 @@ func TestIdleDeadline(t *testing.T) {
 	}
 }
 
+const flagImage = "flag"
+
 func TestEffectiveSpec(t *testing.T) {
 	own := &rexv1alpha1.RexSessionSpec{Image: "own"}
 	ns := &rexv1alpha1.RexSessionSpec{
 		Image: "ns", Repo: &rexv1alpha1.RepoSpec{URL: "https://example.com/a.git"},
 		Idle: rexv1alpha1.IdleSpec{Timeout: &metav1.Duration{Duration: time.Hour}},
 	}
-	got := effectiveSpec(own, ns, Defaults{WorkerImage: "flag", IdleTimeout: time.Minute, WaitingTimeout: 2 * time.Minute, Retention: 3 * time.Hour})
+	got := effectiveSpec(own, ns, Defaults{WorkerImage: flagImage, IdleTimeout: time.Minute, WaitingTimeout: 2 * time.Minute, Retention: 3 * time.Hour})
 	if got.Image != "own" || got.Repo == nil || got.Idle.Timeout.Duration != time.Hour ||
 		got.Idle.WaitingTimeout.Duration != 2*time.Minute || got.Retention.Duration != 3*time.Hour {
 		t.Fatalf("unexpected effective spec: %+v", got)
@@ -84,7 +86,7 @@ func TestEffectiveSpec(t *testing.T) {
 	if own.Repo != nil {
 		t.Fatalf("effectiveSpec must not change the RexSession")
 	}
-	if got := effectiveSpec(&rexv1alpha1.RexSessionSpec{}, &rexv1alpha1.RexSessionSpec{}, Defaults{WorkerImage: "flag"}); got.Image != "flag" {
+	if got := effectiveSpec(&rexv1alpha1.RexSessionSpec{}, &rexv1alpha1.RexSessionSpec{}, Defaults{WorkerImage: flagImage}); got.Image != flagImage {
 		t.Fatalf("image falls back to the flag, got %q", got.Image)
 	}
 }

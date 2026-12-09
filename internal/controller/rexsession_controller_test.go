@@ -42,7 +42,10 @@ type fakeProber struct {
 
 func (f *fakeProber) Probe(context.Context, string) (agent.Status, error) { return f.status, f.err }
 
-const blockedVar = "ANTHROPIC_API_KEY"
+const (
+	blockedVar   = "ANTHROPIC_API_KEY"
+	sessionLabel = "work"
+)
 
 var _ = Describe("RexSession Controller", func() {
 	const ns = "default"
@@ -191,13 +194,13 @@ envFrom: [{secretRef: {name: agent-credentials}}]
 	})
 
 	It("suspends by deleting the worker and resumes on the same PVC", func() {
-		session(agent.Session{Label: "work", LastActivityTime: now})
+		session(agent.Session{Label: sessionLabel, LastActivityTime: now})
 		reconcileOnce()
 		markReady(now)
 		reconcileOnce()
 		rs := getSession()
 		Expect(rs.Status.Phase).To(Equal(rexv1alpha1.PhaseRunning))
-		Expect(rs.Status.Session).To(Equal("work"))
+		Expect(rs.Status.Session).To(Equal(sessionLabel))
 
 		setSpec(func(s *rexv1alpha1.RexSessionSpec) { s.Suspend = true })
 		reconcileOnce()
@@ -260,7 +263,7 @@ envFrom: [{secretRef: {name: agent-credentials}}]
 	})
 
 	It("suspends a closed session and deletes it after its retention", func() {
-		session(agent.Session{Label: "work", LastActivityTime: now})
+		session(agent.Session{Label: sessionLabel, LastActivityTime: now})
 		reconcileOnce()
 		markReady(now)
 		reconcileOnce()
@@ -299,7 +302,7 @@ envFrom: [{secretRef: {name: agent-credentials}}]
 		reconcileOnce()
 		Expect(getSession().Status.ClosedAt).NotTo(BeNil())
 
-		session(agent.Session{Label: "work", LastActivityTime: now})
+		session(agent.Session{Label: sessionLabel, LastActivityTime: now})
 		reconcileOnce()
 		rs := getSession()
 		Expect(rs.Status.ClosedAt).To(BeNil())

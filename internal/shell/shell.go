@@ -19,12 +19,12 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/util/httpstream"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/remotecommand"
 	utilexec "k8s.io/client-go/util/exec"
+	"k8s.io/streaming/pkg/httpstream"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	rexv1alpha1 "github.com/rnakamine/rex-operator/api/v1alpha1"
@@ -208,7 +208,7 @@ func (s *Shell) PaneExists(ctx context.Context) bool {
 	err := exec.CommandContext(ctx, s.Rex, "--timeout", "2s", "block", "inspect", s.Block, "--json").Run()
 	var exit *exec.ExitError
 	// Exit status 3 is "target not found".
-	return !(errors.As(err, &exit) && exit.ExitCode() == 3)
+	return !errors.As(err, &exit) || exit.ExitCode() != 3
 }
 
 // workerRunning tells a shell that ended from a worker that went away: when the worker is
