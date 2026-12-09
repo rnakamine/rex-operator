@@ -6,8 +6,7 @@ images:
 - name: controller
   newName: rex-operator
   newTag: dev
-- name: ghcr.io/rnakamine/rex-operator/rex-server
-  newName: rex-server
+- name: rex-server
   newTag: dev
 patches:
 - target:

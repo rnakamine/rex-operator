@@ -27,7 +27,7 @@ spec:
       terminationGracePeriodSeconds: 30
       containers:
       - name: rex
-        image: ghcr.io/rnakamine/rex-operator/rex-server:latest
+        image: rex-server:latest
         ports:
         - name: rex-loopback
           containerPort: 7296
@@ -46,7 +46,7 @@ spec:
         - {name: home, mountPath: /home/rex}
         - {name: rex-run, mountPath: /run/rex}
       - name: agent
-        image: ghcr.io/rnakamine/rex-operator/rex-server:latest
+        image: rex-server:latest
         command: [/usr/local/bin/agent, --rex-server, unix:///run/rex/server.sock]
         ports:
         - name: agent

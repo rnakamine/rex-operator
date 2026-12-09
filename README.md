@@ -16,6 +16,10 @@ sleeps when nobody uses it.
 Opening a new session on the rex-server is all it takes: its first pane creates the RexSession,
 waits for the worker and attaches. A suspended pane says so; pressing Enter resumes the worker.
 
+**Status: experimental (v1alpha1).** Verified end to end on kind with the `rex` CLI. Not verified
+yet: connecting over a real tailnet, creating sessions from the Rex app, and exec latency on a real
+cluster.
+
 ## How it works
 
 ```
@@ -27,8 +31,8 @@ Rex app / rex CLI ──tailnet or port-forward──▶ rex-server (StatefulSet
                                                  ├─ tailscale       optional sidecar
                                                  └─ PVC             saved sessions and panes
 rexsession-shell ── create / resume RexSession ──▶ Kubernetes API ◀── watch ── rex-operator
-                 ── pods/exec: dtach -A ─────────▶ rex-worker <name> (one per session, suspendable)
-rex-operator ── GET rex-server:7298/status ──▶ agent       PVC <name>-data: home/, workspace/
+                 ── pods/exec: dtach -A ─────────▶ rex-worker-<name> (one per session, suspendable)
+rex-operator ── GET rex-server:7298/status ──▶ agent       PVC rex-worker-<name>: home/, workspace/
 ```
 
 1. A new Rex session's first pane runs `rexsession-shell`. It finds the RexSession bound to the
@@ -54,12 +58,65 @@ rex-operator ── GET rex-server:7298/status ──▶ agent       PVC <name>-
 Activity per session is terminal output (the agent hashes the tail of every pane), a program
 reporting `working` with OSC 7501, and a client attaching. The deadline is the earlier of:
 
-- `lastActivityTime + idle.timeout` (default 30m), and
+- `lastActivityTime + idle.timeout` (default 10m), and
 - if every OSC 7501 program waits for the user (`idle`, `blocked`, `done`, `error`) and no client is
   attached: `waitingSince + idle.waitingTimeout` (default 10m).
 
 Agents that do not report OSC 7501 are covered by the idle timeout only. Suspend kills the worker's
 programs; files under `$HOME` and `/workspace` stay.
+
+## Install
+
+Each release publishes the operator image (`ghcr.io/rnakamine/rex-operator`) and an `install.yaml`.
+The rex-server and worker images are not published, because they contain Rex and coding agent CLIs
+whose redistribution terms belong to their vendors. Build them and push them to a registry your
+cluster can pull from.
+
+1. Build and push the rex-server and worker images for your nodes' architecture:
+
+   ```sh
+   make docker-build-rex-server docker-build-worker \
+     REX_SERVER_IMG=registry.example.com/rex-server:v0.1.0 \
+     WORKER_IMG=registry.example.com/rex-worker:v0.1.0
+   docker push registry.example.com/rex-server:v0.1.0
+   docker push registry.example.com/rex-worker:v0.1.0
+   ```
+
+2. Install the CRD and the operator:
+
+   ```sh
+   kubectl apply -f https://github.com/rnakamine/rex-operator/releases/download/v0.1.0/install.yaml
+   ```
+
+3. Install the rex-server with your images, from a `kustomization.yaml` of your own:
+
+   ```yaml
+   resources:
+   - github.com/rnakamine/rex-operator/config/rex-server?ref=v0.1.0
+   # Experimental: put the rex-server on your tailnet (see Tailscale below).
+   # components:
+   # - github.com/rnakamine/rex-operator/config/rex-server/tailscale?ref=v0.1.0
+   images:
+   - name: rex-server
+     newName: registry.example.com/rex-server
+     newTag: v0.1.0
+   patches:
+   - target: {kind: ConfigMap, name: rex-session-defaults}
+     patch: |-
+       - op: replace
+         path: /data/spec
+         value: |
+           image: registry.example.com/rex-worker:v0.1.0
+           envFrom:
+           - secretRef: {name: agent-credentials, optional: true}
+   ```
+
+   ```sh
+   kubectl apply -k .
+   ```
+
+4. Add agent credentials and connect, as in the kind quick start below (`hack/set-secret-key.sh`
+   and `kubectl -n rex port-forward pod/rex-server-0 7296:7296`).
 
 ## Quick start on kind
 
@@ -95,12 +152,12 @@ kind: ConfigMap
 metadata: {name: rex-session-defaults, namespace: rex}
 data:
   spec: |
-    image: ghcr.io/rnakamine/rex-operator/worker:latest
+    image: registry.example.com/rex-worker:v0.1.0
     envFrom:
     - secretRef: {name: agent-credentials, optional: true}
     resources: {requests: {cpu: 250m, memory: 512Mi}, limits: {memory: 4Gi}}
     storage: {size: 10Gi}
-    idle: {timeout: 30m, waitingTimeout: 10m}
+    idle: {timeout: 10m, waitingTimeout: 10m}
     retention: 720h
 ```
 
@@ -125,7 +182,7 @@ spec:
   envFrom: []
   resources: {}
   storage: {size: 10Gi, storageClassName: null}
-  idle: {timeout: 30m, waitingTimeout: 10m}    # 0 disables either
+  idle: {timeout: 10m, waitingTimeout: 10m}    # 0 disables either
   retention: 720h           # 0 keeps a closed session forever
 ```
 
@@ -153,9 +210,10 @@ HTTPS password. Panes start in the clone.
 The operator reads activity from the `rex-server` Service in each RexSession's namespace, port 7298,
 so it must run in the cluster and be allowed to reach it.
 
-## Tailscale
+## Tailscale (experimental, not verified on a real tailnet)
 
-Uncomment the `tailscale` component in `config/rex-server/kustomization.yaml` and create the auth key:
+Add the `tailscale` component (`config/rex-server/tailscale`) to the rex-server's kustomization and
+create the auth key:
 
 ```sh
 kubectl -n rex create secret generic tailscale --from-literal=authkey=tskey-auth-...
@@ -177,6 +235,13 @@ they need in a namespace of their own (`rex` by default), and nothing else there
 - `images/worker`: Debian trixie, Node.js 24, git, dtach, tini, and the coding agent CLIs listed in the
   `AGENT_PACKAGES` build argument (by default Claude Code, Codex, OpenCode and Pi from npm).
 - `images/rex-server`: Rex (stable channel), the agent and `rexsession-shell`.
+
+Neither is published; build them as described in Install. The operator image is published on
+each release by `.github/workflows/release.yml`.
+
+## License
+
+Apache License 2.0. See [LICENSE](LICENSE).
 
 ## Development
 

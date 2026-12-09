@@ -287,7 +287,7 @@ spec:
                     description: |-
                       timeout suspends the session after this long without activity.
                       Activity is terminal output, a program reporting working, or a client connecting.
-                      0 disables automatic suspend. Defaults to 30m.
+                      0 disables automatic suspend. Defaults to 10m.
                     type: string
                   waitingTimeout:
                     description: |-
@@ -601,8 +601,7 @@ spec:
             type: object
         type: object
         x-kubernetes-validations:
-        - message: 'name must be at most 58 characters: it is the worker hostname
-            and the PVC name adds -data'
+        - message: 'name must be at most 58 characters: it becomes the worker''s hostname'
           rule: self.metadata.name.size() <= 58
     served: true
     storage: true

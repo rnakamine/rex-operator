@@ -15,6 +15,6 @@ data:
     storage:
       size: 10Gi
     idle:
-      timeout: 30m
+      timeout: 10m
       waitingTimeout: 10m
     retention: 720h

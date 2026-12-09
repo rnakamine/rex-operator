@@ -73,9 +73,10 @@ func main() {
 	flag.StringVar(&metricsAddr, "metrics-bind-address", "0", "The address the metrics endpoint binds to. "+
 		"Use :8443 for HTTPS or :8080 for HTTP, or leave as 0 to disable the metrics service.")
 	flag.StringVar(&defaults.WorkerImage, "worker-image",
-		envOr("WORKER_IMAGE", "ghcr.io/rnakamine/rex-operator/worker:latest"),
-		"Worker image for RexSessions whose spec and namespace defaults set none.")
-	flag.DurationVar(&defaults.IdleTimeout, "default-idle-timeout", 30*time.Minute, "Default spec.idle.timeout.")
+		envOr("WORKER_IMAGE", "rex-worker:latest"),
+		"Worker image for RexSessions whose spec and namespace defaults set none. "+
+			"It is not published: build it from images/worker.")
+	flag.DurationVar(&defaults.IdleTimeout, "default-idle-timeout", 10*time.Minute, "Default spec.idle.timeout.")
 	flag.DurationVar(&defaults.WaitingTimeout, "default-waiting-timeout", 10*time.Minute,
 		"Default spec.idle.waitingTimeout.")
 	flag.DurationVar(&defaults.Retention, "default-retention", 30*24*time.Hour,

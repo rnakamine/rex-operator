@@ -109,7 +109,7 @@ type RepoSpec struct {
 type IdleSpec struct {
 	// timeout suspends the session after this long without activity.
 	// Activity is terminal output, a program reporting working, or a client connecting.
-	// 0 disables automatic suspend. Defaults to 30m.
+	// 0 disables automatic suspend. Defaults to 10m.
 	// +optional
 	Timeout *metav1.Duration `json:"timeout,omitempty"`
 
@@ -262,7 +262,7 @@ type ProgramStatus struct {
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:shortName=rexs;rs
-// +kubebuilder:validation:XValidation:rule="self.metadata.name.size() <= 58",message="name must be at most 58 characters: it is the worker hostname and the PVC name adds -data"
+// +kubebuilder:validation:XValidation:rule="self.metadata.name.size() <= 58",message="name must be at most 58 characters: it becomes the worker's hostname"
 // +kubebuilder:printcolumn:name="Session",type=string,JSONPath=`.status.session`
 // +kubebuilder:printcolumn:name="Phase",type=string,JSONPath=`.status.phase`
 // +kubebuilder:printcolumn:name="Agent",type=string,JSONPath=`.status.activity.agentState`

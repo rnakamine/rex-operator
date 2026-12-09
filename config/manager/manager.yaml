@@ -67,7 +67,7 @@ spec:
         name: manager
         env:
         - name: WORKER_IMAGE
-          value: ghcr.io/rnakamine/rex-operator/worker:latest
+          value: rex-worker:latest
         ports:
         - containerPort: 8081
           name: health

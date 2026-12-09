@@ -71,7 +71,7 @@ var _ = Describe("RexSession Controller", func() {
 	}
 	getPod := func() (*corev1.Pod, error) {
 		pod := &corev1.Pod{}
-		return pod, k8sClient.Get(ctx, key, pod)
+		return pod, k8sClient.Get(ctx, types.NamespacedName{Namespace: ns, Name: "rex-worker-" + name}, pod)
 	}
 	markReady := func(readySince time.Time) {
 		pod, err := getPod()
@@ -126,7 +126,7 @@ var _ = Describe("RexSession Controller", func() {
 		reconcileOnce()
 
 		pvc := &corev1.PersistentVolumeClaim{}
-		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: ns, Name: name + "-data"}, pvc)).To(Succeed())
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: ns, Name: "rex-worker-" + name}, pvc)).To(Succeed())
 		Expect(metav1.IsControlledBy(pvc, getSession())).To(BeTrue())
 
 		pod, err := getPod()
@@ -215,7 +215,7 @@ envFrom: [{secretRef: {name: agent-credentials}}]
 		reconcileOnce()
 		pod, err := getPod()
 		Expect(err).NotTo(HaveOccurred())
-		Expect(pod.Spec.Volumes[0].PersistentVolumeClaim.ClaimName).To(Equal(name + "-data"))
+		Expect(pod.Spec.Volumes[0].PersistentVolumeClaim.ClaimName).To(Equal("rex-worker-" + name))
 		Expect(getSession().Status.ResumedAt).NotTo(BeNil())
 	})
 

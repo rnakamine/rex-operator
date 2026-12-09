@@ -44,8 +44,10 @@ func SessionCwd(spec *rexv1alpha1.RexSessionSpec) string {
 	return workspaceDir
 }
 
-func claimName(rs *rexv1alpha1.RexSession) string { return rs.Name + "-data" }
-func podName(rs *rexv1alpha1.RexSession) string   { return rs.Name }
+// workerName names both the worker Pod and its PVC; the hostname stays the session's name.
+func workerName(rs *rexv1alpha1.RexSession) string { return "rex-worker-" + rs.Name }
+func claimName(rs *rexv1alpha1.RexSession) string  { return workerName(rs) }
+func podName(rs *rexv1alpha1.RexSession) string    { return workerName(rs) }
 
 func labels(rs *rexv1alpha1.RexSession) map[string]string {
 	return map[string]string{
