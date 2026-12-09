@@ -58,11 +58,14 @@ func (r *pumpReader) Read(b []byte) (int, error) {
 	return n, nil
 }
 
-// waitLine blocks until a newline or carriage return is typed. It reports false at end of input.
-func (p *stdinPump) waitLine() bool {
+// waitEnter blocks until Enter is typed and reports true, or false on Ctrl-D or end of input.
+func (p *stdinPump) waitEnter() bool {
 	for chunk := range p.ch {
-		if bytes.ContainsAny(chunk, "\r\n") {
+		switch classifyKey(chunk) {
+		case keyEnter:
 			return true
+		case keyEOF:
+			return false
 		}
 	}
 	return false

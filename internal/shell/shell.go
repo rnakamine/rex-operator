@@ -211,6 +211,16 @@ func (s *Shell) PaneExists(ctx context.Context) bool {
 	return !errors.As(err, &exit) || exit.ExitCode() != 3
 }
 
+// waitEnter reads keys without echo, so stray input such as mouse reports stays off the screen.
+func (s *Shell) waitEnter() bool {
+	if fd := int(s.In.Fd()); term.IsTerminal(fd) {
+		if state, err := term.MakeRaw(fd); err == nil {
+			defer func() { _ = term.Restore(fd, state) }()
+		}
+	}
+	return s.input.waitEnter()
+}
+
 // workerRunning tells a shell that ended from a worker that went away: when the worker is
 // deleted, the stream ends as if the shell had exited.
 func (s *Shell) workerRunning(ctx context.Context, name, pod string) bool {
@@ -255,15 +265,17 @@ func (s *Shell) Run(ctx context.Context) int {
 			}
 			return 0
 		case !s.workerRunning(ctx, rs.Name, pod):
-			s.logf("%s is suspended. Press Enter to resume.", rs.Name)
+			resetTerminal(s.Out)
+			s.logf("%s is suspended. Press Enter to resume, Ctrl-D to close the pane.", rs.Name)
 		case err == nil:
 			return 0
 		case errors.As(err, &code):
 			return code.Code
 		default:
+			resetTerminal(s.Out)
 			s.logf("disconnected from %s (%v). Press Enter to reconnect.", rs.Name, err)
 		}
-		if !s.input.waitLine() {
+		if !s.waitEnter() {
 			return 0
 		}
 	}

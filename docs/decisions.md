@@ -45,6 +45,12 @@ tmux would also persist the shell, but it does not pass unknown OSC sequences th
 transparent. The dtach socket is named after the whole block ID: the head of a UUIDv7 is a
 timestamp, so a prefix collides.
 
+When the worker goes away, the shell resets the pane's terminal before it waits for Enter: a
+full-screen program never got to switch off mouse reporting, the alternate screen, bracketed paste
+or the kitty keyboard protocol, and the pane would otherwise echo mouse reports and send Enter as
+`CSI 13 u`. It also clears the dead program's OSC 7501 record. The wait reads keys without echo and
+accepts both encodings of Enter.
+
 When the shell is stopped (SIGHUP or SIGTERM), it asks the local Rex server whether the pane still
 exists. A closed pane is gone while the server still answers; then the shell ends the worker's dtach
 with `pkill`. A stopping server does not answer, and the worker's shell is kept for the restored pane.
@@ -218,8 +224,9 @@ docker-buildx were installed with Homebrew. The kind cluster is `kind-rex`.
 ## Concerns
 
 1. **Suspend still kills programs.** Panes come back, but in a new shell. Agents that save their
-   conversations under `$HOME` can be resumed with their own command. Long silent jobs (no output,
-   no OSC 7501) need a longer `idle.timeout`.
+   conversations under `$HOME` can be resumed with their own command; restarting them automatically
+   is parked in [notes/resume-agents-across-suspend.md](notes/resume-agents-across-suspend.md).
+   Long silent jobs (no output, no OSC 7501) need a longer `idle.timeout`.
 2. **Every keystroke goes through the API server.** `pods/exec` is fine on kind; on a managed cluster
    with a distant control plane, typing latency may be noticeable. An alternative is a small
    attach server in the worker reached directly over the Pod network, at the cost of its own
