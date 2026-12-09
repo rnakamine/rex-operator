@@ -154,25 +154,26 @@ build-installer: manifests generate kustomize ## Generate a consolidated YAML wi
 
 ##@ Rex
 
-SESSION_IMG ?= rex-session:dev
-AGENT_IMG ?= rex-operator-agent:dev
+WORKER_IMG ?= rex-worker:dev
+REX_SERVER_IMG ?= rex-server:dev
 KIND_CLUSTER_NAME ?= rex
 
-.PHONY: docker-build-session
-docker-build-session: ## Build the default session image (Rex server + coding agent CLIs).
-	$(CONTAINER_TOOL) build -t ${SESSION_IMG} images/session
+.PHONY: docker-build-worker
+docker-build-worker: ## Build the default worker image (coding agent CLIs + dtach).
+	$(CONTAINER_TOOL) build -t ${WORKER_IMG} images/worker
 
-.PHONY: docker-build-agent
-docker-build-agent: ## Build the activity agent sidecar image.
-	$(CONTAINER_TOOL) build -t ${AGENT_IMG} -f images/agent/Dockerfile .
+.PHONY: docker-build-rex-server
+docker-build-rex-server: ## Build the rex-server image (Rex, agent, rexsession-shell).
+	$(CONTAINER_TOOL) build -t ${REX_SERVER_IMG} -f images/rex-server/Dockerfile .
 
 .PHONY: kind-deploy
 kind-deploy: manifests kustomize ## Build all images, load them into kind and deploy with config/kind.
 	$(MAKE) docker-build IMG=rex-operator:dev
-	$(MAKE) docker-build-session docker-build-agent
-	$(KIND) load docker-image --name $(KIND_CLUSTER_NAME) rex-operator:dev ${SESSION_IMG} ${AGENT_IMG}
+	$(MAKE) docker-build-worker docker-build-rex-server
+	$(KIND) load docker-image --name $(KIND_CLUSTER_NAME) rex-operator:dev ${WORKER_IMG} ${REX_SERVER_IMG}
 	"$(KUSTOMIZE)" build config/kind | "$(KUBECTL)" apply --server-side -f -
 	"$(KUBECTL)" -n rex-operator-system rollout restart deployment/rex-operator-controller-manager
+	"$(KUBECTL)" -n rex rollout restart statefulset/rex-server
 
 ##@ Deployment
 

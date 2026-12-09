@@ -18,6 +18,9 @@ spec:
   scope: Namespaced
   versions:
   - additionalPrinterColumns:
+    - jsonPath: .status.session
+      name: Session
+      type: string
     - jsonPath: .status.phase
       name: Phase
       type: string
@@ -32,9 +35,10 @@ spec:
       type: date
     - jsonPath: .status.activity.idleDeadline
       name: Idle-Deadline
+      priority: 1
       type: string
-    - jsonPath: .status.endpoints.tailnet
-      name: Tailnet
+    - jsonPath: .status.deleteAt
+      name: Delete-At
       priority: 1
       type: string
     - jsonPath: .metadata.creationTimestamp
@@ -44,8 +48,8 @@ spec:
     schema:
       openAPIV3Schema:
         description: |-
-          RexSession is one Rex session, served by its own Rex server in its own Pod, with
-          persistent storage. It suspends when idle.
+          RexSession is the worker of one Rex session on the rex-server: a Pod with
+          persistent storage where the session's programs run. It suspends when idle.
         properties:
           apiVersion:
             description: |-
@@ -69,8 +73,8 @@ spec:
             properties:
               env:
                 description: |-
-                  env for the Rex server and every program it runs, such as coding agent
-                  credentials from a Secret. Variables the operator blocks (--blocked-env) are rejected.
+                  env for every program in the worker, such as coding agent credentials from a
+                  Secret. Variables the operator blocks (--blocked-env) are rejected.
                 items:
                   description: EnvVar represents an environment variable present in
                     a Container.
@@ -229,7 +233,7 @@ spec:
                   type: object
                 type: array
               envFrom:
-                description: envFrom for the Rex server. Blocked variables are forced
+                description: envFrom for the worker. Blocked variables are forced
                   to empty.
                 items:
                   description: EnvFromSource represents the source of a set of ConfigMaps
@@ -280,24 +284,22 @@ spec:
                 description: idle controls automatic suspend.
                 properties:
                   timeout:
-                    default: 30m
                     description: |-
                       timeout suspends the session after this long without activity.
                       Activity is terminal output, a program reporting working, or a client connecting.
-                      0 disables automatic suspend.
+                      0 disables automatic suspend. Defaults to 30m.
                     type: string
                   waitingTimeout:
-                    default: 10m
                     description: |-
                       waitingTimeout is the shorter timeout used when every program that reports
                       status (OSC 7501) is waiting for the user and no client is attached.
-                      0 disables it.
+                      0 disables it. Defaults to 10m.
                     type: string
                 type: object
               image:
                 description: |-
-                  image runs the Rex server. Defaults to the operator's default session image.
-                  It must contain rex, git and /bin/sh, and run as uid 1000.
+                  image of the worker. Defaults to the operator's default worker image.
+                  It must contain dtach, bash and git, and run as uid 1000.
                 type: string
               imagePullPolicy:
                 description: PullPolicy describes a policy for if/when to pull a container
@@ -306,7 +308,7 @@ spec:
               repo:
                 description: |-
                   repo is cloned into /workspace once, when the directory does not exist yet.
-                  The Rex session starts in the clone.
+                  Panes start in the clone.
                 properties:
                   dir:
                     description: dir is the directory under /workspace. Defaults to
@@ -324,8 +326,8 @@ spec:
                 - url
                 type: object
               resources:
-                description: resources for the Rex server container, which also runs
-                  every program in the session.
+                description: resources for the worker container, which runs every
+                  program in the session.
                 properties:
                   claims:
                     description: |-
@@ -383,9 +385,15 @@ spec:
                       More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
                     type: object
                 type: object
+              retention:
+                description: |-
+                  retention is how long a RexSession is kept after its Rex session was closed;
+                  then the RexSession and its PVC are deleted. Defaults to the operator's
+                  --default-retention. 0 keeps it forever.
+                type: string
               setupScript:
-                description: setupScript runs once, after the clone, before the Rex
-                  server first starts.
+                description: setupScript runs once, after the clone, before the worker
+                  first starts.
                 properties:
                   key:
                     description: |-
@@ -417,7 +425,7 @@ spec:
                     anyOf:
                     - type: integer
                     - type: string
-                    default: 10Gi
+                    description: size defaults to 10Gi.
                     pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                     x-kubernetes-int-or-string: true
                   storageClassName:
@@ -425,67 +433,23 @@ spec:
                 type: object
               suspend:
                 description: |-
-                  suspend deletes the Pod and keeps the PVC when true.
-                  The operator sets it to true itself when the session goes idle;
-                  set it back to false to resume.
+                  suspend deletes the worker Pod and keeps the PVC when true.
+                  The operator sets it to true itself when the session goes idle or is closed;
+                  the rex-server sets it back to false when someone uses the session again.
                 type: boolean
-              tailscale:
-                description: tailscale puts the Pod on a tailnet through a Tailscale
-                  sidecar.
-                properties:
-                  allowTailnetMembers:
-                    description: |-
-                      allowTailnetMembers lets every tailnet member allowed by ACLs connect,
-                      not only the node owner. Needed when the auth key is tagged.
-                    type: boolean
-                  authKeySecretRef:
-                    description: |-
-                      authKeySecretRef points to a Tailscale auth key. It is needed only for the first
-                      login; the node state is kept on the PVC.
-                    properties:
-                      key:
-                        description: The key of the secret to select from.  Must be
-                          a valid secret key.
-                        type: string
-                      name:
-                        default: ""
-                        description: |-
-                          Name of the referent.
-                          This field is effectively required, but due to backwards compatibility is
-                          allowed to be empty. Instances of this type with an empty value here are
-                          almost certainly wrong.
-                          More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
-                        type: string
-                      optional:
-                        description: Specify whether the Secret or its key must be
-                          defined
-                        type: boolean
-                    required:
-                    - key
-                    type: object
-                    x-kubernetes-map-type: atomic
-                  hostname:
-                    description: hostname on the tailnet. Defaults to the RexSession
-                      name.
-                    type: string
-                required:
-                - authKeySecretRef
-                type: object
             type: object
           status:
-            description: |-
-              RexSessionStatus defines the observed state of RexSession.
-              Clients read it to show the session and to decide when to resume and connect.
+            description: RexSessionStatus defines the observed state of RexSession.
             properties:
               activity:
                 properties:
                   agentState:
                     description: AgentState summarizes the OSC 7501 program status
-                      of every block.
+                      of the session's panes.
                     type: string
                   attachedClients:
-                    description: attachedClients counts Rex clients attached to a
-                      session in the server.
+                    description: attachedClients counts Rex clients attached to the
+                      session.
                     format: int32
                     type: integer
                   idleDeadline:
@@ -507,6 +471,12 @@ spec:
                     type: string
                 type: object
               claimName:
+                type: string
+              closedAt:
+                description: |-
+                  closedAt is when the bound Rex session was found closed. The retention period
+                  counts from here.
+                format: date-time
                 type: string
               conditions:
                 items:
@@ -567,20 +537,11 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
-              endpoints:
-                description: endpoints lists where a Rex client can connect.
-                properties:
-                  portForward:
-                    description: |-
-                      portForward is the Pod port that serves Rex on the Pod's loopback,
-                      reachable with kubectl port-forward.
-                    format: int32
-                    type: integer
-                  tailnet:
-                    description: tailnet is the Rex address on the tailnet, such as
-                      http://name.tailnet.ts.net:7297.
-                    type: string
-                type: object
+              deleteAt:
+                description: deleteAt is when the operator will delete the RexSession
+                  and its PVC.
+                format: date-time
+                type: string
               observedGeneration:
                 format: int64
                 type: integer
@@ -612,8 +573,6 @@ spec:
                       type: string
                     message:
                       type: string
-                    session:
-                      type: string
                     state:
                       description: state is idle, working, done, blocked or error.
                       type: string
@@ -631,9 +590,8 @@ spec:
                 format: date-time
                 type: string
               session:
-                description: |-
-                  session is the label of the Rex session in the Pod. It equals metadata.name;
-                  it is set once the server reports the session, so clients can attach to it.
+                description: session is the current label of the bound Rex session
+                  on the rex-server.
                 type: string
               suspendReason:
                 type: string
@@ -643,8 +601,8 @@ spec:
             type: object
         type: object
         x-kubernetes-validations:
-        - message: 'name must be at most 58 characters: it is the Pod hostname and
-            the PVC name adds -data'
+        - message: 'name must be at most 58 characters: it is the worker hostname
+            and the PVC name adds -data'
           rule: self.metadata.name.size() <= 58
     served: true
     storage: true

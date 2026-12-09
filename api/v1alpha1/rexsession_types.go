@@ -23,23 +23,29 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 )
 
+const (
+	// LabelSessionID binds a RexSession to a session on the rex-server: the Rex session ID
+	// without its "session:" prefix. It survives renames and server restarts.
+	LabelSessionID = "rex.rnakamine.github.io/session-id"
+)
+
 // RexSessionSpec defines the desired state of RexSession.
 type RexSessionSpec struct {
-	// suspend deletes the Pod and keeps the PVC when true.
-	// The operator sets it to true itself when the session goes idle;
-	// set it back to false to resume.
+	// suspend deletes the worker Pod and keeps the PVC when true.
+	// The operator sets it to true itself when the session goes idle or is closed;
+	// the rex-server sets it back to false when someone uses the session again.
 	// +optional
 	Suspend bool `json:"suspend,omitempty"`
 
-	// image runs the Rex server. Defaults to the operator's default session image.
-	// It must contain rex, git and /bin/sh, and run as uid 1000.
+	// image of the worker. Defaults to the operator's default worker image.
+	// It must contain dtach, bash and git, and run as uid 1000.
 	// +optional
 	Image string `json:"image,omitempty"`
 
 	// +optional
 	ImagePullPolicy corev1.PullPolicy `json:"imagePullPolicy,omitempty"`
 
-	// resources for the Rex server container, which also runs every program in the session.
+	// resources for the worker container, which runs every program in the session.
 	// +optional
 	Resources corev1.ResourceRequirements `json:"resources,omitempty"`
 
@@ -48,20 +54,20 @@ type RexSessionSpec struct {
 	Storage StorageSpec `json:"storage,omitempty"`
 
 	// repo is cloned into /workspace once, when the directory does not exist yet.
-	// The Rex session starts in the clone.
+	// Panes start in the clone.
 	// +optional
 	Repo *RepoSpec `json:"repo,omitempty"`
 
-	// setupScript runs once, after the clone, before the Rex server first starts.
+	// setupScript runs once, after the clone, before the worker first starts.
 	// +optional
 	SetupScript *corev1.ConfigMapKeySelector `json:"setupScript,omitempty"`
 
-	// env for the Rex server and every program it runs, such as coding agent
-	// credentials from a Secret. Variables the operator blocks (--blocked-env) are rejected.
+	// env for every program in the worker, such as coding agent credentials from a
+	// Secret. Variables the operator blocks (--blocked-env) are rejected.
 	// +optional
 	Env []corev1.EnvVar `json:"env,omitempty"`
 
-	// envFrom for the Rex server. Blocked variables are forced to empty.
+	// envFrom for the worker. Blocked variables are forced to empty.
 	// +optional
 	EnvFrom []corev1.EnvFromSource `json:"envFrom,omitempty"`
 
@@ -69,14 +75,16 @@ type RexSessionSpec struct {
 	// +optional
 	Idle IdleSpec `json:"idle,omitempty"`
 
-	// tailscale puts the Pod on a tailnet through a Tailscale sidecar.
+	// retention is how long a RexSession is kept after its Rex session was closed;
+	// then the RexSession and its PVC are deleted. Defaults to the operator's
+	// --default-retention. 0 keeps it forever.
 	// +optional
-	Tailscale *TailscaleSpec `json:"tailscale,omitempty"`
+	Retention *metav1.Duration `json:"retention,omitempty"`
 }
 
 type StorageSpec struct {
+	// size defaults to 10Gi.
 	// +optional
-	// +kubebuilder:default="10Gi"
 	Size resource.Quantity `json:"size,omitempty"`
 
 	// +optional
@@ -101,33 +109,15 @@ type RepoSpec struct {
 type IdleSpec struct {
 	// timeout suspends the session after this long without activity.
 	// Activity is terminal output, a program reporting working, or a client connecting.
-	// 0 disables automatic suspend.
+	// 0 disables automatic suspend. Defaults to 30m.
 	// +optional
-	// +kubebuilder:default="30m"
 	Timeout *metav1.Duration `json:"timeout,omitempty"`
 
 	// waitingTimeout is the shorter timeout used when every program that reports
 	// status (OSC 7501) is waiting for the user and no client is attached.
-	// 0 disables it.
+	// 0 disables it. Defaults to 10m.
 	// +optional
-	// +kubebuilder:default="10m"
 	WaitingTimeout *metav1.Duration `json:"waitingTimeout,omitempty"`
-}
-
-type TailscaleSpec struct {
-	// authKeySecretRef points to a Tailscale auth key. It is needed only for the first
-	// login; the node state is kept on the PVC.
-	// +required
-	AuthKeySecretRef corev1.SecretKeySelector `json:"authKeySecretRef"`
-
-	// hostname on the tailnet. Defaults to the RexSession name.
-	// +optional
-	Hostname string `json:"hostname,omitempty"`
-
-	// allowTailnetMembers lets every tailnet member allowed by ACLs connect,
-	// not only the node owner. Needed when the auth key is tagged.
-	// +optional
-	AllowTailnetMembers bool `json:"allowTailnetMembers,omitempty"`
 }
 
 // RexSessionPhase is a summary of the session's lifecycle for clients.
@@ -143,7 +133,7 @@ const (
 	PhaseFailed     RexSessionPhase = "Failed"
 )
 
-// AgentState summarizes the OSC 7501 program status of every block.
+// AgentState summarizes the OSC 7501 program status of the session's panes.
 type AgentState string
 
 const (
@@ -158,24 +148,26 @@ const (
 const (
 	SuspendReasonManual = "Manual"
 	SuspendReasonIdle   = "Idle"
+	SuspendReasonClosed = "Closed"
 )
 
 const (
-	// ConditionReady is true when the Rex server accepts connections.
+	// ConditionReady is true when the worker accepts panes.
 	ConditionReady = "Ready"
-	// ConditionSuspended is true while the Pod is gone and only the PVC is kept.
+	// ConditionSuspended is true while the worker is gone and only the PVC is kept.
 	ConditionSuspended = "Suspended"
-	// ConditionPodOutdated is true when the spec changed after the Pod was created.
+	// ConditionPodOutdated is true when the spec changed after the worker was created.
 	// The change applies on the next resume, so running programs are not killed.
 	ConditionPodOutdated = "PodOutdated"
-	// ConditionActivityKnown is false when the operator cannot read activity from the Pod.
+	// ConditionActivityKnown is false when the operator cannot read activity from the rex-server.
 	ConditionActivityKnown = "ActivityKnown"
+	// ConditionSessionOpen is false when the bound Rex session no longer exists on the rex-server.
+	ConditionSessionOpen = "SessionOpen"
 	// ConditionSpecValid is false when the spec sets a blocked environment variable.
 	ConditionSpecValid = "SpecValid"
 )
 
 // RexSessionStatus defines the observed state of RexSession.
-// Clients read it to show the session and to decide when to resume and connect.
 type RexSessionStatus struct {
 	// +optional
 	Phase RexSessionPhase `json:"phase,omitempty"`
@@ -191,17 +183,12 @@ type RexSessionStatus struct {
 	// +optional
 	PodName string `json:"podName,omitempty"`
 
-	// session is the label of the Rex session in the Pod. It equals metadata.name;
-	// it is set once the server reports the session, so clients can attach to it.
-	// +optional
-	Session string `json:"session,omitempty"`
-
 	// +optional
 	ClaimName string `json:"claimName,omitempty"`
 
-	// endpoints lists where a Rex client can connect.
+	// session is the current label of the bound Rex session on the rex-server.
 	// +optional
-	Endpoints *Endpoints `json:"endpoints,omitempty"`
+	Session string `json:"session,omitempty"`
 
 	// +optional
 	Activity *Activity `json:"activity,omitempty"`
@@ -219,24 +206,22 @@ type RexSessionStatus struct {
 
 	// +optional
 	ResumedAt *metav1.Time `json:"resumedAt,omitempty"`
-}
 
-type Endpoints struct {
-	// portForward is the Pod port that serves Rex on the Pod's loopback,
-	// reachable with kubectl port-forward.
+	// closedAt is when the bound Rex session was found closed. The retention period
+	// counts from here.
 	// +optional
-	PortForward int32 `json:"portForward,omitempty"`
+	ClosedAt *metav1.Time `json:"closedAt,omitempty"`
 
-	// tailnet is the Rex address on the tailnet, such as http://name.tailnet.ts.net:7297.
+	// deleteAt is when the operator will delete the RexSession and its PVC.
 	// +optional
-	Tailnet string `json:"tailnet,omitempty"`
+	DeleteAt *metav1.Time `json:"deleteAt,omitempty"`
 }
 
 type Activity struct {
 	// +optional
 	LastActivityTime *metav1.Time `json:"lastActivityTime,omitempty"`
 
-	// attachedClients counts Rex clients attached to a session in the server.
+	// attachedClients counts Rex clients attached to the session.
 	// +optional
 	AttachedClients int32 `json:"attachedClients"`
 
@@ -258,8 +243,6 @@ type Activity struct {
 
 type ProgramStatus struct {
 	// +optional
-	Session string `json:"session,omitempty"`
-	// +optional
 	Block string `json:"block,omitempty"`
 	// +optional
 	App string `json:"app,omitempty"`
@@ -279,17 +262,18 @@ type ProgramStatus struct {
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:shortName=rexs;rs
-// +kubebuilder:validation:XValidation:rule="self.metadata.name.size() <= 58",message="name must be at most 58 characters: it is the Pod hostname and the PVC name adds -data"
+// +kubebuilder:validation:XValidation:rule="self.metadata.name.size() <= 58",message="name must be at most 58 characters: it is the worker hostname and the PVC name adds -data"
+// +kubebuilder:printcolumn:name="Session",type=string,JSONPath=`.status.session`
 // +kubebuilder:printcolumn:name="Phase",type=string,JSONPath=`.status.phase`
 // +kubebuilder:printcolumn:name="Agent",type=string,JSONPath=`.status.activity.agentState`
 // +kubebuilder:printcolumn:name="Clients",type=integer,JSONPath=`.status.activity.attachedClients`
 // +kubebuilder:printcolumn:name="Last-Activity",type=date,JSONPath=`.status.activity.lastActivityTime`
-// +kubebuilder:printcolumn:name="Idle-Deadline",type=string,JSONPath=`.status.activity.idleDeadline`
-// +kubebuilder:printcolumn:name="Tailnet",type=string,JSONPath=`.status.endpoints.tailnet`,priority=1
+// +kubebuilder:printcolumn:name="Idle-Deadline",type=string,JSONPath=`.status.activity.idleDeadline`,priority=1
+// +kubebuilder:printcolumn:name="Delete-At",type=string,JSONPath=`.status.deleteAt`,priority=1
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 
-// RexSession is one Rex session, served by its own Rex server in its own Pod, with
-// persistent storage. It suspends when idle.
+// RexSession is the worker of one Rex session on the rex-server: a Pod with
+// persistent storage where the session's programs run. It suspends when idle.
 type RexSession struct {
 	metav1.TypeMeta `json:",inline"`
 

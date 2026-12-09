@@ -7,6 +7,14 @@ rules:
 - apiGroups:
   - ""
   resources:
+  - configmaps
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - ""
+  resources:
   - persistentvolumeclaims
   verbs:
   - create
@@ -35,6 +43,7 @@ rules:
   resources:
   - rexsessions
   verbs:
+  - delete
   - get
   - list
   - patch

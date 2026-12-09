@@ -1,0 +1,32 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: rex-server
+---
+# rexsession-shell binds panes to RexSessions, resumes them and attaches to workers.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: rex-server
+rules:
+- apiGroups: [rex.rnakamine.github.io]
+  resources: [rexsessions]
+  verbs: [get, list, watch, create, patch]
+- apiGroups: [""]
+  resources: [pods]
+  verbs: [get]
+- apiGroups: [""]
+  resources: [pods/exec]
+  verbs: [create, get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: rex-server
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: rex-server
+subjects:
+- kind: ServiceAccount
+  name: rex-server

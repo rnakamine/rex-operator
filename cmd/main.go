@@ -62,7 +62,9 @@ func main() {
 	var webhookPort int
 	var enableLeaderElection bool
 	var probeAddr string
-	var images controller.Images
+	var defaults controller.Defaults
+	var rexServerService string
+	var closeGrace time.Duration
 	var pollInterval time.Duration
 	var blockedEnv string
 	var secureMetrics bool
@@ -70,13 +72,17 @@ func main() {
 	var tlsOpts []func(*tls.Config)
 	flag.StringVar(&metricsAddr, "metrics-bind-address", "0", "The address the metrics endpoint binds to. "+
 		"Use :8443 for HTTPS or :8080 for HTTP, or leave as 0 to disable the metrics service.")
-	flag.StringVar(&images.Session, "session-image",
-		envOr("SESSION_IMAGE", "ghcr.io/rnakamine/rex-operator/session:latest"),
-		"Default image for RexSessions that set no image.")
-	flag.StringVar(&images.Agent, "agent-image", envOr("AGENT_IMAGE", "ghcr.io/rnakamine/rex-operator/agent:latest"),
-		"Image of the activity agent sidecar.")
-	flag.StringVar(&images.Tailscale, "tailscale-image", envOr("TAILSCALE_IMAGE", "tailscale/tailscale:stable"),
-		"Image of the Tailscale sidecar.")
+	flag.StringVar(&defaults.WorkerImage, "worker-image",
+		envOr("WORKER_IMAGE", "ghcr.io/rnakamine/rex-operator/worker:latest"),
+		"Worker image for RexSessions whose spec and namespace defaults set none.")
+	flag.DurationVar(&defaults.IdleTimeout, "default-idle-timeout", 30*time.Minute, "Default spec.idle.timeout.")
+	flag.DurationVar(&defaults.WaitingTimeout, "default-waiting-timeout", 10*time.Minute, "Default spec.idle.waitingTimeout.")
+	flag.DurationVar(&defaults.Retention, "default-retention", 30*24*time.Hour,
+		"Default spec.retention: how long a closed session is kept before it is deleted with its PVC. 0 keeps it.")
+	flag.StringVar(&rexServerService, "rex-server-service", "rex-server",
+		"Service, in each RexSession's namespace, that serves the rex-server agent's /status.")
+	flag.DurationVar(&closeGrace, "close-grace", 2*time.Minute,
+		"How long a bound Rex session must be missing from the rex-server before it counts as closed.")
 	flag.StringVar(&blockedEnv, "blocked-env", envOr("BLOCKED_ENV", "ANTHROPIC_API_KEY"),
 		"Comma-separated environment variables RexSessions may not set; they are also forced to empty.")
 	flag.DurationVar(&pollInterval, "poll-interval", 30*time.Second, "How often to read activity from running sessions.")
@@ -201,9 +207,11 @@ func main() {
 		Client:       mgr.GetClient(),
 		Scheme:       mgr.GetScheme(),
 		Recorder:     mgr.GetEventRecorder("rex-operator"),
-		Images:       images,
+		Defaults:     defaults,
 		BlockedEnv:   splitList(blockedEnv),
+		Prober:       &controller.HTTPProber{Service: rexServerService, Port: 7298, TTL: 5 * time.Second},
 		PollInterval: pollInterval,
+		CloseGrace:   closeGrace,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "rexsession")
 		os.Exit(1)
@@ -235,7 +243,7 @@ func envOr(key, def string) string {
 
 func splitList(s string) []string {
 	var out []string
-	for _, v := range strings.Split(s, ",") {
+	for v := range strings.SplitSeq(s, ",") {
 		if v = strings.TrimSpace(v); v != "" {
 			out = append(out, v)
 		}

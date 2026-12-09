@@ -1,0 +1,12 @@
+#!/bin/bash
+# Starts the Rex server. The loopback listener serves kubectl port-forward; with a
+# Tailscale sidecar (TS_SOCKET set), the server also listens on the tailnet.
+set -euo pipefail
+args=(rex server run --listen unix:///run/rex/server.sock --log-format text --log-level warn
+  --extra-listen "http://127.0.0.1:${REX_LOOPBACK_PORT:-7296}" --allow-anonymous)
+if [ -n "${TS_SOCKET:-}" ]; then
+  until [ -S "$TS_SOCKET" ]; do sleep 1; done
+  args+=(--extra-listen "tailnet://:${REX_TAILNET_PORT:-7297}" --tailscaled-socket "$TS_SOCKET")
+  if [ "${REX_TAILNET_MEMBERS:-}" = true ]; then args+=(--tailscale-allow-tailnet-members); fi
+fi
+exec "${args[@]}"

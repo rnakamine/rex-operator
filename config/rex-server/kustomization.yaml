@@ -1,0 +1,13 @@
+# The rex-server: one Rex server that clients connect to, and the namespace its
+# RexSessions live in. Use a namespace of its own: whoever can reach the rex-server
+# can create RexSessions here and read the Secrets they reference.
+namespace: rex
+resources:
+- namespace.yaml
+- rbac.yaml
+- service.yaml
+- statefulset.yaml
+- session-defaults.yaml
+# Uncomment to put the rex-server on your tailnet (see tailscale/kustomization.yaml).
+# components:
+# - tailscale

@@ -5,7 +5,7 @@
 #   e.g. hack/set-secret-key.sh agent-credentials CLAUDE_CODE_OAUTH_TOKEN
 set -euo pipefail
 [ $# -ge 2 ] || { echo "usage: $0 SECRET KEY [NAMESPACE]" >&2; exit 2; }
-name="$1" key="$2" ns="${3:-default}"
+name="$1" key="$2" ns="${3:-rex}"
 read -rsp "Value for ${key}: " value
 echo
 [ -n "$value" ] || { echo "empty value" >&2; exit 1; }

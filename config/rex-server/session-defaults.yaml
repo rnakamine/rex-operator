@@ -1,0 +1,20 @@
+# Defaults for every RexSession in this namespace: the operator fills the fields a
+# RexSession leaves empty from "spec", a RexSessionSpec. RexSessions created from
+# rex-server panes leave all of them empty. Changes reach running sessions at their
+# next resume.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: rex-session-defaults
+data:
+  spec: |
+    envFrom:
+    - secretRef:
+        name: agent-credentials
+        optional: true
+    storage:
+      size: 10Gi
+    idle:
+      timeout: 30m
+      waitingTimeout: 10m
+    retention: 720h

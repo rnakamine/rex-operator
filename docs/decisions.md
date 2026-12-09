@@ -1,235 +1,235 @@
 # Design decisions
 
-Decisions made while building the first version, with the reasons, and the concerns I would raise
-about the design. The fixed premises (Rex only, no agent-sandbox, plain Pod + PVC, no web UI,
-Tailscale sidecar, kubebuilder, credentials from Secrets, no coding agent singled out) are taken as
-given and are not repeated here, except where I think one of them deserves a second look
-(see "Concerns").
+Decisions behind the current design, with the reasons, and the concerns I would raise about it.
+The fixed premises (Rex only, no agent-sandbox, plain Pods and PVCs only, no web UI, Tailscale as a
+sidecar, kubebuilder, credentials from Secrets, no coding agent singled out) are taken as given,
+except where one deserves a second look (see "Concerns").
 
-## Model
+## Architecture
 
-### D0. One RexSession is one Rex session, in its own Pod
+### D1. One always-on rex-server, one suspendable worker per session
 
-A client (a Rex plugin) creates a RexSession when it starts a session and attaches to the Rex session
-with the same name. So the Pod holds exactly one Rex session:
+The first version ran a Rex server inside every session's Pod. Suspending that Pod removed the
+server the client was connected to: the Rex app showed "can't connect", resuming needed the
+Kubernetes API (impossible from iPhone) plus a new port-forward, and every session was a separate
+host in the app.
 
-- The agent sidecar creates the session `<metadata.name>` whenever the server has none: on first start,
-  and after the user closed it. After a resume, Rex restores the saved session and nothing is created.
-- The server runs with `--max-sessions 1`, so a client cannot add a second session to the Pod by mistake.
-- The first shell starts in the clone of `spec.repo`, or in `/workspace`.
-- `status.session` tells clients the session exists and can be attached to.
+Now one Rex server runs all the time (the rex-server) and only the place where programs run (the
+worker) sleeps. Sessions and panes stay on the rex-server, so the client never loses its host; a
+suspended pane says so and Enter resumes it. Only the rex-server is on the tailnet.
 
-Consequence: every session has its own PVC, so its own `$HOME`. Agent logins and settings are per
-session. Sharing one home across sessions would need a ReadWriteMany volume, which not every cluster
-has; credentials from Secrets (`envFrom`) are the way to share them.
+Rejected: a proxy that speaks the Rex protocol in front of per-session servers. Making a new
+session in the app create a RexSession would mean intercepting `session.create`, merging
+`session.list` across servers and routing block IDs and data connections. The protocol is not
+documented, so this would be fragile. Also rejected: running the rex-server inside the operator's
+Pod. The shell host would sit next to the operator's privileges, and every operator upgrade would
+cut every pane.
 
-## Activity detection
+### D2. Panes reach the worker through `pods/exec` and dtach
 
-### D1. Activity is read through the Rex API by an agent sidecar
+Each pane's login shell is `rexsession-shell`, which execs `dtach -A /tmp/rex/<pane-id> bash -l`
+in the worker. Verified on kind:
 
-OSC 7501 records cannot be read back by programs, but the Rex control API exposes them per terminal
-(`block.method` → `com.superlogical.terminal.program_status`), along with `client.list` and the
-terminal contents (`format`, `blob_read`). Agents that emit OSC 7501 need no hook or wrapper in the
-session; Claude Code does today (`app=claude-code`). Agents that do not are still covered by the
-idle timer, which works from terminal output alone.
+- When the exec stream breaks, the worker's processes survive even without dtach, but nothing can
+  reattach to them. With dtach, Enter attaches to the same shell, jobs included.
+- When the rex-server restarts, Rex restores the panes with the same block IDs; the restored pane runs
+  `rexsession-shell` again and attaches to the same dtach socket.
+- OSC 7501 passes through dtach and exec. Claude Code in a worker reported `working` and `done`, and
+  the rex-server saw both. It needs `TERM_PROGRAM=rex`, which the shell passes on.
+- Resizing a pane reaches the worker's TTY. One million lines (about 7 MB) reached the rex-server's
+  terminal in 0.4 s on kind; a real cluster adds the API server's latency.
+- OSC 7577 (the command to restart a program) is not recorded on the rex-server, so the rex-server
+  will not try to run an agent's resume command locally.
 
-The agent calls the API by running `rex api call` against the Unix socket, because the wire protocol
-is not documented. That is why the agent image ships the `rex` binary. The agent is a separate image
-so that a custom session image does not need to contain it.
+tmux would also persist the shell, but it does not pass unknown OSC sequences through, and dtach is
+transparent. The dtach socket is named after the whole block ID: the head of a UUIDv7 is a
+timestamp, so a prefix collides.
 
-### D2. The operator pulls `/status` from the Pod; the Pod does not write to the API server
+When the shell is stopped (SIGHUP or SIGTERM), it asks the local Rex server whether the pane still
+exists. A closed pane is gone while the server still answers; then the shell ends the worker's dtach
+with `pkill`. A stopping server does not answer, and the worker's shell is kept for the restored pane.
 
-Pods get no ServiceAccount token (`automountServiceAccountToken: false`). A session runs arbitrary
-code as its user, so giving it write access to its own RexSession would let it keep itself alive or
-tamper with status. The cost:
+### D3. The shell is a thin part; policy is in the operator
 
-- The operator must reach Pod IPs on port 7298. NetworkPolicies must allow that, and an operator run
-  outside the cluster cannot see activity (see README).
-- `/status` is unauthenticated inside the cluster network and contains OSC 7501 messages, which can
-  describe what the agent is doing. Messages are truncated to 256 characters.
+The shell cannot live outside the rex-server Pod: it is the process Rex starts in the pane's PTY.
+It does only what has to happen at that moment: find or create the RexSession, set
+`spec.suspend: false`, wait for `Ready`, exec. It is a Go binary in this repository (client-go exec,
+no kubectl), installed in the rex-server image.
 
-### D3. What counts as activity
+What a worker looks like is the operator's decision. A RexSession created by a pane has an empty
+spec; the operator fills each empty field from the namespace's `rex-session-defaults` ConfigMap, then
+from its flags, at every reconcile. A change to the defaults therefore reaches existing sessions at
+their next resume, which is what you want for upgrading the agent CLIs in the worker image. The price
+is that a RexSession's spec does not show the values in use; the worker Pod does.
 
-- Terminal output: the agent hashes the last 4 KiB of every terminal each poll (10s). The head of a
-  full scrollback stops changing, so hashing the tail is what detects output.
-- A program reporting `working`, and any OSC 7501 report (its `updated_at`).
-- A client connecting, and a new terminal appearing.
+The CRD has no `default` markers for these fields: the API server would fill them first and the
+namespace defaults would never apply.
 
-An attached client is **not** activity by itself. The Rex app stays attached to every session of
-every host it knows, so counting it would mean a session never suspends while the laptop is open.
-The consequence: reading the screen for longer than `idle.timeout` without any output gets the
-session suspended under you. Typing produces echo, so it counts.
+Rejected: letting the operator create RexSessions when it notices a new Rex session. It notices
+through the 30 s poll, so a new pane would wait up to 30 s.
 
-### D4. Two clocks: idle timeout and waiting timeout
+### D4. A RexSession is bound by the Rex session ID, not its label
 
-- `idle.timeout` (30m) runs from the last activity.
-- `idle.waitingTimeout` (10m) applies only when programs report status, none of them is `working`,
-  and no client is attached. It runs from `waitingSince`, the latest of: the last OSC 7501 report,
-  the moment the last client left, and the last output of terminals that do not report status.
+The shell labels the RexSession with `rex.rnakamine.github.io/session-id`, the Rex session ID without
+its prefix. The ID survives renames in the app and rex-server restarts, so renaming a session keeps
+its worker. The RexSession's name comes from the label: kept when it is already a valid name,
+otherwise cleaned up and suffixed with the tail of the ID, so "My Work" and "my_work" do not collide.
 
+When a pane opens a session whose name matches an existing RexSession that is unbound (created with
+kubectl, without the label) or closed, the shell binds it instead of creating a new one. That gives
+pre-provisioned workers and "reopen within the retention period" for free.
+
+### D5. A closed session is suspended at once and deleted after a retention period
+
+The operator compares the bound session ID with the rex-server's session list. Missing for longer
+than `--close-grace` (2 minutes), it records `status.closedAt` and suspends the worker
+(`suspendReason: Closed`). The grace period keeps a rex-server restart from looking like a close.
+
+After `spec.retention` (default 720h) the operator deletes the RexSession, and the PVC with it through
+the owner reference. Only closed sessions expire: an idle session that is still open is never
+deleted, because its pane would bring back an empty RexSession and the work would be silently gone.
+`retention: 0` keeps a closed session forever.
+
+A long-forgotten open session keeps its PVC forever. A second, opt-in expiry for sessions idle for
+months may be worth adding.
+
+## Activity
+
+### D6. Read through the Rex API by an agent sidecar on the rex-server
+
+OSC 7501 records cannot be read back by programs, but the Rex control API exposes them per pane
+(`block.method` → `program_status`), together with `client.list` and the terminal contents
+(`format`, `blob_read`). The agent calls the API by running `rex api call` over the Unix socket,
+because the wire protocol is not documented.
+
+The operator pulls `/status` from the `rex-server` Service, cached for 5 s per namespace. The
+rex-server never writes activity to the API server itself. The Rex API is never exposed on the
+network: Rex trusts callers by transport, so anyone who could call it could run commands.
+
+### D7. What counts as activity, per session
+
+- Output: the agent hashes the last 4 KiB of every pane each poll (10 s).
+- A program reporting `working`, and any OSC 7501 report.
+- A client attaching to the session, and a new pane.
+
+An attached client is not activity by itself: the Rex app stays attached to every session it shows,
+so counting it would mean nothing suspends while the laptop is open. Reading the screen for longer
+than `idle.timeout` without any output therefore suspends the session; typing produces echo, so it
+counts.
+
+### D8. Two clocks
+
+`idle.timeout` runs from the last activity. `idle.waitingTimeout` applies only when programs report
+status, none of them is `working`, and no client is attached; it runs from the latest of the last
+report, the moment the last client left, and the last output of panes that do not report status.
 The last term keeps a session alive while an agent waits in one pane and a build prints in another.
-`waitingSince` is a separate clock because an agent's TUI can redraw its idle prompt, and that redraw
-would otherwise keep resetting the deadline. `done` and `error` count as waiting: both need the user.
+A separate clock is needed because a TUI can redraw its idle prompt and keep resetting the first one.
 
-A `working` state that is never cleared (a crashed agent that left a record) would hold the session
-forever. Rex drops `working` records when the owning process exits, so this needs a hung process.
+### D9. The operator suspends by writing `spec.suspend`
 
-### D5. Idle suspend writes `spec.suspend: true`
+One switch for every party: the operator sets it, the shell clears it. The reason travels in an
+annotation set in the same patch, because the next reconcile may still read the old status from the
+cache.
 
-There is one switch: clients resume by setting `spec.suspend: false`, whatever suspended the session.
-The reason (`Idle` or `Manual`) is carried in an annotation set in the same patch, because the next
-reconcile can still read the old status from the cache; it moves to `status.suspendReason`.
+Concern: an operator that writes its own spec fights GitOps. Manage RexSessions imperatively, or
+exclude `spec.suspend` from sync.
 
-Concern: an operator that writes its own spec fights GitOps. If Argo CD or Flux manages RexSessions
-with `suspend: false`, they will resume every idle-suspended session. Either exclude `spec.suspend`
-from sync or manage RexSessions imperatively.
+## Worker
 
-## Pod and storage
+### D10. A bare Pod, named after the RexSession
 
-### D6. A bare Pod named after the RexSession, not a StatefulSet
+The operator needs exact control over when the Pod exists; a bare Pod has no second controller in
+between. Nothing else recreates it after eviction, so the operator replaces Pods that end `Failed`.
+The worker runs `sleep infinity` under tini when the image has it; panes are separate exec sessions.
 
-The operator needs exact control over when the Pod exists. A StatefulSet scaled to 0 would also work,
-but adds a second controller between the spec and the Pod. A bare Pod is not recreated by anything
-else after eviction or node loss, so the operator replaces Pods that end up `Failed`, and recreates a
-missing Pod while not suspended. The fixed Pod name keeps `kubectl port-forward pod/<name>` stable.
+### D11. One PVC, the whole home directory on it
 
-### D7. One PVC, the whole home directory on it
+`/home/rex` and `/workspace` are subPaths of one ReadWriteOnce PVC (`<name>-data`). Every agent keeps
+its settings and logins somewhere under `$HOME` (`~/.claude` and `~/.claude.json`, `~/.codex`,
+`~/.config`, `~/.local/share`), so persisting all of it covers every agent without a list.
+Consequence: logins are per session; share credentials through Secrets instead. Sharing one home
+across sessions would need ReadWriteMany, which not every cluster has.
 
-`/home/rex` and `/workspace` are `subPath`s of one RWO PVC (`<name>-data`). The requirement was
-`/workspace` and the agent's settings directory; I put all of `$HOME` on the PVC because:
+### D12. Spec changes never restart a running worker
 
-- Rex keeps its saved sessions in `~/.local/state/rex`, so windows and panes come back on resume.
-- Each agent keeps settings and logins in its own places under `$HOME` (`~/.claude` and
-  `~/.claude.json`, `~/.codex`, `~/.config` and `~/.local/share` for others). Persisting all of `$HOME`
-  covers every agent without a list to maintain.
-- Shell history and dotfiles survive, which is what a persistent terminal should feel like.
+Restarting kills the agents in it. The worker carries a hash of its effective spec; a mismatch sets
+`PodOutdated=True` and the change applies at the next resume.
 
-The PVC hides the image's home directory, so the image keeps a copy in `/etc/rex-home-skel` and the
-`prepare` init container copies it in without overwriting (`cp -n`).
+### D13. Clone and setup run once, in an init container
 
-The PVC is owned by the RexSession: deleting the RexSession deletes the data. That is the usual
-Kubernetes expectation, but it is easy to lose work this way. A retain option may be worth adding.
+The clone runs when `/workspace/<dir>` is missing (into a temporary directory, then renamed). The
+setup script runs once; a marker in `~/.local/state/rex-operator/setup.done` records it.
 
-### D8. Spec changes never restart a running session
+### D14. Agent CLIs from npm in the image, self-update off
 
-Restarting a Pod kills the agents running in it. Instead the Pod carries a hash of its spec, and a
-mismatch sets `PodOutdated=True`. The change applies at the next resume (suspend + resume to force it).
+The default worker image installs Claude Code, Codex, OpenCode and Pi with npm (`AGENT_PACKAGES`).
+The image is the one place to update them. Node.js comes from the official image (24): Debian trixie
+ships 20 and Claude Code needs 22+.
 
-### D9. Clone and setup run once, in an init container
+### D15. Blocked environment variables
 
-The clone runs only when `/workspace/<dir>` is missing (it clones to a temporary directory and renames,
-so a failed clone is retried). The setup script runs once; a marker in
-`~/.local/state/rex-operator/setup.done` records it. Delete the marker to run it again. A failing
-script fails the init container and the Pod retries with back-off; the message shows up in the
-`Ready` condition.
+`ANTHROPIC_API_KEY` moves Claude Code from the subscription to API billing. That is a policy of the
+installation, so it is the flag `--blocked-env` (default `ANTHROPIC_API_KEY`): a RexSession whose
+effective `env` sets one gets `SpecValid=False` and no worker, and every blocked variable is set to
+an empty value after the user's env, which wins over `envFrom`. A user can still export it inside a
+shell.
 
-## Network
+## Network and security
 
-### D10. Ports and listeners
+### D16. Listeners
 
-- `unix:///run/rex/server.sock`: the agent and the readiness probe.
-- `http://127.0.0.1:7296 --allow-anonymous`: for `kubectl port-forward`. kubelet forwards to the Pod's
-  loopback, so this listener is not reachable from the Pod network. Anyone allowed to port-forward to
-  the Pod gets a shell as the session user, which is the same power as `pods/exec`.
-- `tailnet://:7297`: with Tailscale. 7297 is the port Rex tries for a bare host name. The Rex tailnet
-  listener itself binds `127.0.0.1:7297`, which is why the port-forward listener is on 7296.
+The rex-server listens on its Unix socket (agent, readiness probe, `rexsession-shell`), on
+`http://127.0.0.1:7296` with `--allow-anonymous` for `kubectl port-forward` (only the Pod's loopback),
+and, with the Tailscale component, on `tailnet://:7297`. Rex's tailnet listener binds
+`127.0.0.1:7297` itself, which is why the loopback listener uses 7296.
 
-### D11. Tailscale sidecar details
+### D17. The namespace is the security boundary
 
-- `tailscale/tailscale` in userspace mode (no NET_ADMIN, no `/dev/net/tun`), as a native sidecar so
-  it starts before the Rex server. The Rex container waits for the tailscaled socket before starting.
-- Node state is on the PVC (`TS_STATE_DIR`), not in a Kubernetes Secret, so the Pod needs no API
-  access. The node keeps its name and identity across suspend, and the auth key is used only once.
-- Only the node owner can connect by default; tagged auth keys need `allowTailnetMembers: true`.
-- Not verified end to end against a real tailnet yet. The wiring (sidecar starts, Rex binds the
-  tailnet listener through the sidecar's socket) was checked on kind with a dummy key.
+Whoever can reach the rex-server can run commands on it (`rex run`), with its ServiceAccount: create
+and patch RexSessions and exec into Pods of the namespace. A RexSession can load any Secret of its
+namespace through `envFrom`. Hence a namespace of its own (`rex`), holding only the rex-server, its
+RexSessions and the Secrets they need. Workers get no ServiceAccount token.
 
-## Images and auth
+### D18. Tailscale sidecar
 
-### D12. Agent CLIs from npm in the image, self-update off
+Userspace tailscaled as a native sidecar of the rex-server, node state on the rex-server's PVC,
+`TS_AUTH_ONCE`. Not verified against a real tailnet yet; the wiring was checked on kind with a dummy
+key in the first version.
 
-The default image installs Claude Code, Codex, OpenCode and Pi with npm (the `AGENT_PACKAGES` build
-argument picks them). Installers that write to `$HOME` would put the agent on the PVC and pin its
-version per session; the image is the single place to update. Self-updaters cannot write to the image
-as uid 1000, so they are turned off where there is a switch (`DISABLE_AUTOUPDATER`).
-Node.js comes from the official image (24) because Debian trixie ships 20 and Claude Code needs 22+.
+## Verified on kind
 
-### D13. Rex from the stable channel by tarball
+- The rex-server, the operator and the worker image build and deploy with `make kind-deploy`.
+- A new Rex session creates its RexSession, the worker starts, and the pane attaches
+  (`rex@<name>:/workspace$`). Claude Code in the worker answers with a subscription token from
+  `envFrom`.
+- Idle suspend deletes the worker and keeps the PVC; the pane shows "suspended, press Enter to
+  resume"; Enter resumes on the same PVC.
+- The rex-server restart restores the sessions and the panes reattach.
+- Closing a session suspends it after the grace period (`suspendReason: Closed`) and deletes the
+  RexSession and its PVC when the retention ends. Opening a session with the same name before then
+  binds it again with its data. A RexSession created with kubectl is bound by name.
+- OSC 7501 from a worker reaches `status.programs` and `agentState`.
+- Not verified: the Rex app's own "new session" action (only `rex new` from the CLI), a real tailnet,
+  exec latency on a real cluster.
 
-There is no official image. The session and agent images run the official install script with
-`--tarball --channel stable` (Rex 1.0.1 at the time of writing). The CLI on my Mac
-(0.1.0-preview.25, API revision 24) worked against it; the server supports revisions 0 to 31.
-
-### D14. Credentials are plain env; the operator can block variables
-
-The spec has no agent-specific auth field: credentials are `env` (`valueFrom.secretKeyRef`) or
-`envFrom` a Secret, whatever the agent reads. A Secret whose keys are the variable names
-(`CLAUDE_CODE_OAUTH_TOKEN`, ...) is the simplest form, and `hack/set-secret-key.sh` fills one key without
-echoing it.
-
-The original requirement was that `ANTHROPIC_API_KEY` must never be set, because it moves Claude Code
-from the subscription to API billing. That is a policy of this installation, not of the API, so it is
-an operator flag, `--blocked-env` (default `ANTHROPIC_API_KEY`):
-
-- A RexSession whose `spec.env` sets a blocked variable gets `SpecValid=False` and no Pod.
-- The operator appends each blocked variable with an empty value after the user's env. `env` wins over
-  `envFrom`, so a blocked key inside a referenced Secret stays empty too.
-
-A user can still export it in a shell inside the session; nothing in Kubernetes can stop that.
-Whether to add `OPENAI_API_KEY` and the like is a choice per installation: some setups use API keys
-on purpose.
-
-### D15. Rex log level `warn`
-
-At `info` the server logs every API call, including the readiness probe and the agent's polls (several
-lines every few seconds).
-
-## Environment used for verification
-
-- Docker Desktop was not installed and no Docker daemon was running, so I installed colima
-  (`brew install colima`, VM with 6 CPU / 12 GiB) and `docker-buildx` (the legacy builder mishandles
-  the `**` patterns in the kubebuilder `.dockerignore`). The kind cluster is `kind-rex`.
-- Verified on kind: image build, Pod + PVC creation, repo clone and setup-once, connection from the
-  Mac CLI through port-forward, suspend (Pod deleted, PVC kept), resume (new Pod, same PVC, files in
-  `~/.claude` and `/workspace` kept, Rex session restored), idle auto-suspend, and the shorter
-  waiting timeout driven by an OSC 7501 `blocked` report.
-- An agent with credentials from a Secret: Claude Code with a subscription token from
-  `envFrom` answered from inside the Pod with `ANTHROPIC_API_KEY` empty, and an interactive run in a
-  Rex pane showed up in the RexSession as `agentState: Working` and then `Waiting`.
-- The session image runs `claude`, `codex`, `opencode` and `pi` (versions print). Only Claude Code was
-  exercised end to end.
-- One Rex session per Pod: the agent created session `dev` in `/workspace/Hello-World`, a second
-  `rex new` was refused by the server, a killed session was created again within one poll, and after
-  suspend and resume the same session came back without a new one being created.
-- An agent's first interactive run in a new session may ask setup questions (Claude Code asks for a
-  theme and to trust the folder, and the default answer is "No"). The answers live under `$HOME` on the
-  PVC, so this happens once per RexSession, not per resume. A setup script could pre-seed them, but trust
-  prompts are safety checks I did not want to bypass.
-- The kubebuilder e2e suite under `test/e2e` is the scaffold and has not been adapted.
+The Mac used for verification had no Docker daemon, so colima (VM with 6 CPU, 12 GiB) and
+docker-buildx were installed with Homebrew. The kind cluster is `kind-rex`.
 
 ## Concerns
 
-1. **Resuming from a client needs Kubernetes credentials.** While suspended there is no Rex server to
-   talk to, so the Rex client has to patch the RexSession itself. That works from a Mac with a
-   kubeconfig, but not from iPhone. A small resume endpoint on the tailnet (for example the operator
-   joining the tailnet and accepting "resume <name>" from tailnet identities) would close this gap.
-   I did not build it because it changes the security model and is outside this scope.
-2. **Suspend kills running processes.** Rex restores windows and panes, each with a new shell; the
-   programs are gone. Agent conversations that are saved under `$HOME` survive on the PVC and can be
-   resumed with the agent's own command, but anything
-   that runs silently (no output, no OSC 7501) for longer than `idle.timeout` gets killed. Long silent
-   jobs need a longer timeout or should report `working` with OSC 7501.
-3. **Resume latency.** Resume is scheduling plus image pull plus init. The session image is about
-   2 GB; on a node that has not pulled it, the first resume takes a while. Pre-pulling (a DaemonSet)
-   or a slimmer image would help.
-4. **RWO PVCs pin a session to a zone.** On a cloud cluster a resume can fail when that zone has no
-   capacity. Nothing to do about this within "PVC only", but it is worth knowing.
-5. **Tailscale sidecar vs Rex's built-in tsnet.** `rex server run --tailscale` embeds a tailnet node
-   in the server. That would remove a container, the userspace tailscaled and the socket wait.
-   The sidecar was a given, and it does keep Tailscale independent of the Rex version, but the
-   built-in mode is worth reconsidering.
-6. **Each session is a tailnet device.** Deleting a RexSession leaves the device in the tailnet admin
-   console unless the auth key is ephemeral. Ephemeral keys, however, drop the node while suspended,
-   which loses the stable name. I left the choice to the key.
-7. **Single user per session.** The namespace RBAC is the only boundary: whoever can create Pods,
-   exec, port-forward, or read the token Secret in the namespace can act as the session user.
+1. **Suspend still kills programs.** Panes come back, but in a new shell. Agents that save their
+   conversations under `$HOME` can be resumed with their own command. Long silent jobs (no output,
+   no OSC 7501) need a longer `idle.timeout`.
+2. **Every keystroke goes through the API server.** `pods/exec` is fine on kind; on a managed cluster
+   with a distant control plane, typing latency may be noticeable. An alternative is a small
+   attach server in the worker reached directly over the Pod network, at the cost of its own
+   authentication.
+3. **Resume latency.** Scheduling plus image pull plus init. The worker image is large; pre-pulling it
+   (a DaemonSet) or a slimmer image would help.
+4. **RWO PVCs pin a session to a zone.** A resume can fail when that zone has no capacity.
+5. **Tailscale sidecar vs Rex's built-in tsnet.** `rex server run --tailscale` embeds a tailnet node.
+   It would remove a container and the socket wait; the sidecar keeps Tailscale independent of Rex.
+6. **The rex-server is a single Pod.** While it restarts, every client is disconnected (the workers
+   keep running). Rex has no clustering, so there is no way around this inside the premises.
+7. **Single user.** One rex-server serves one person; multi-user would need Rex's login server and a
+   rex-server per account.

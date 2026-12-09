@@ -40,17 +40,6 @@ func (c CLI) Call(ctx context.Context, method string, params any, out any) error
 	return json.Unmarshal(stdout.Bytes(), out)
 }
 
-// NewSession creates a session with one shell in cwd.
-func (c CLI) NewSession(ctx context.Context, label, cwd string) error {
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, c.Binary, "-S", c.Server, "--autostart=false", "new", label, "--cwd", cwd, "--json")
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("rex new %s: %w: %s", label, err, bytes.TrimSpace(out))
-	}
-	return nil
-}
-
 type rexClient struct {
 	ClientID        string   `json:"client_id"`
 	ConnectedAt     string   `json:"connected_at"`

@@ -1,9 +1,13 @@
 # Local images loaded with `kind load`, for development on kind.
 resources:
 - ../default
+- ../rex-server
 images:
 - name: controller
   newName: rex-operator
+  newTag: dev
+- name: ghcr.io/rnakamine/rex-operator/rex-server
+  newName: rex-server
   newTag: dev
 patches:
 - target:
@@ -16,9 +20,5 @@ patches:
     - op: replace
       path: /spec/template/spec/containers/0/env
       value:
-      - name: SESSION_IMAGE
-        value: rex-session:dev
-      - name: AGENT_IMAGE
-        value: rex-operator-agent:dev
-      - name: TAILSCALE_IMAGE
-        value: tailscale/tailscale:stable
+      - name: WORKER_IMAGE
+        value: rex-worker:dev

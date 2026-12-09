@@ -66,12 +66,8 @@ spec:
         image: controller:latest
         name: manager
         env:
-        - name: SESSION_IMAGE
-          value: ghcr.io/rnakamine/rex-operator/session:latest
-        - name: AGENT_IMAGE
-          value: ghcr.io/rnakamine/rex-operator/agent:latest
-        - name: TAILSCALE_IMAGE
-          value: tailscale/tailscale:stable
+        - name: WORKER_IMAGE
+          value: ghcr.io/rnakamine/rex-operator/worker:latest
         ports:
         - containerPort: 8081
           name: health

@@ -1,33 +1,39 @@
-// Package agent observes a Rex server from inside the session Pod and reports
-// the activity the operator uses to decide when to suspend.
+// Package agent observes the rex-server from inside its Pod and reports, per Rex
+// session, the activity the operator uses to decide when to suspend a worker.
 package agent
 
 import (
 	"context"
 	"crypto/sha256"
-	"sort"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 )
 
 // Status is served at /status and read by the operator.
 type Status struct {
-	ObservedTime     time.Time `json:"observedTime"`
-	ServerUp         bool      `json:"serverUp"`
-	Error            string    `json:"error,omitempty"`
+	ObservedTime time.Time `json:"observedTime"`
+	ServerUp     bool      `json:"serverUp"`
+	Error        string    `json:"error,omitempty"`
+	// Sessions are all sessions on the server, sorted by ID.
+	Sessions []Session `json:"sessions"`
+}
+
+// Session is the activity of one Rex session.
+type Session struct {
+	// ID is the Rex session ID without its "session:" prefix, as in RexSession's session-id label.
+	ID               string    `json:"id"`
+	Label            string    `json:"label"`
 	LastActivityTime time.Time `json:"lastActivityTime"`
 	AttachedClients  int       `json:"attachedClients"`
 	// AgentState is Working, Waiting or None, from OSC 7501 program status.
 	AgentState   string    `json:"agentState"`
 	WaitingSince time.Time `json:"waitingSince,omitzero"`
 	Programs     []Program `json:"programs,omitempty"`
-	// Sessions are the labels of the Rex sessions on the server.
-	Sessions    []string `json:"sessions,omitempty"`
-	TailnetName string   `json:"tailnetName,omitempty"`
 }
 
 type Program struct {
-	Session   string    `json:"session,omitempty"`
 	Block     string    `json:"block,omitempty"`
 	App       string    `json:"app,omitempty"`
 	State     string    `json:"state"`
@@ -48,36 +54,37 @@ const tailBytes = 4096
 
 const maxMessage = 256
 
+// SessionID strips the "session:" prefix of a Rex session ID.
+func SessionID(rexID string) string { return strings.TrimPrefix(rexID, "session:") }
+
 type blockState struct {
 	signature  [32]byte
 	lastChange time.Time
-	reporting  bool
 }
 
-// Observer polls the Rex server and keeps the activity timeline between polls.
-type Observer struct {
-	API     RexAPI
-	Tailnet func(context.Context) (string, error)
-	Now     func() time.Time
-
-	// EnsureSession, when set, creates the Pod's one Rex session whenever the server has none:
-	// on first start, and after the user closed it.
-	EnsureSession func(context.Context) error
-
-	mu         sync.Mutex
-	started    time.Time
-	blocks     map[string]*blockState
-	clients    map[string]bool
+type sessionState struct {
 	lastActive time.Time
 	lastClient time.Time
-	status     Status
+	clients    map[string]bool
+	blocks     map[string]*blockState
+}
+
+// Observer polls the Rex server and keeps each session's activity timeline between polls.
+type Observer struct {
+	API RexAPI
+	Now func() time.Time
+
+	mu       sync.Mutex
+	started  time.Time
+	polled   bool
+	sessions map[string]*sessionState
+	status   Status
 }
 
 func NewObserver(api RexAPI) *Observer {
-	o := &Observer{API: api, Now: time.Now, blocks: map[string]*blockState{}, clients: map[string]bool{}}
+	o := &Observer{API: api, Now: time.Now, sessions: map[string]*sessionState{}}
 	o.started = o.Now()
-	o.lastActive = o.started
-	o.status = Status{ObservedTime: o.started, LastActivityTime: o.started, AgentState: StateNone}
+	o.status = Status{ObservedTime: o.started}
 	return o
 }
 
@@ -90,12 +97,6 @@ func (o *Observer) Status() Status {
 // Poll reads the server once and updates the status.
 func (o *Observer) Poll(ctx context.Context) {
 	snap, err := o.snapshot(ctx)
-	if err == nil && len(snap.sessions) == 0 && o.EnsureSession != nil {
-		err = o.EnsureSession(ctx)
-		if err == nil {
-			snap, err = o.snapshot(ctx)
-		}
-	}
 
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -107,12 +108,6 @@ func (o *Observer) Poll(ctx context.Context) {
 		return
 	}
 	o.apply(now, snap)
-	if o.Tailnet != nil {
-		// Best effort: the name only helps clients find the session.
-		if name, err := o.Tailnet(ctx); err == nil {
-			o.status.TailnetName = name
-		}
-	}
 }
 
 type blockSnapshot struct {
@@ -121,14 +116,19 @@ type blockSnapshot struct {
 	records   []rexProgramRecord
 }
 
+type sessionSnapshot struct {
+	id     string
+	label  string
+	blocks []blockSnapshot
+}
+
 type snapshot struct {
 	clients  []rexClient
-	sessions map[string]string
-	blocks   map[string][]blockSnapshot
+	sessions []sessionSnapshot
 }
 
 func (o *Observer) snapshot(ctx context.Context) (snapshot, error) {
-	s := snapshot{sessions: map[string]string{}, blocks: map[string][]blockSnapshot{}}
+	var s snapshot
 	var cl struct {
 		Clients []rexClient `json:"clients"`
 	}
@@ -144,24 +144,21 @@ func (o *Observer) snapshot(ctx context.Context) (snapshot, error) {
 		return s, err
 	}
 	for _, sess := range sl.Sessions {
-		s.sessions[sess.SessionID] = sess.Label
+		ss := sessionSnapshot{id: sess.SessionID, label: sess.Label}
 		var bl struct {
 			Blocks []rexBlock `json:"blocks"`
 		}
-		if err := o.API.Call(ctx, "session.list_blocks", map[string]any{"session_id": sess.SessionID}, &bl); err != nil {
-			// The session may have closed between the two calls.
-			continue
-		}
-		for _, b := range bl.Blocks {
-			if b.CreatorName != terminalCreator {
-				continue
+		if err := o.API.Call(ctx, "session.list_blocks", map[string]any{"session_id": sess.SessionID}, &bl); err == nil {
+			for _, b := range bl.Blocks {
+				if b.CreatorName != terminalCreator {
+					continue
+				}
+				if bs, err := o.readBlock(ctx, sess.SessionID, b.BlockID); err == nil {
+					ss.blocks = append(ss.blocks, bs)
+				}
 			}
-			bs, err := o.readBlock(ctx, sess.SessionID, b.BlockID)
-			if err != nil {
-				continue
-			}
-			s.blocks[sess.SessionID] = append(s.blocks[sess.SessionID], bs)
 		}
+		s.sessions = append(s.sessions, ss)
 	}
 	return s, nil
 }
@@ -198,105 +195,112 @@ func (o *Observer) readBlock(ctx context.Context, sessionID, blockID string) (bl
 }
 
 func (o *Observer) apply(now time.Time, s snapshot) {
-	active := func(t time.Time) {
-		if t.After(o.lastActive) {
-			o.lastActive = t
+	// Sessions and terminals found on the first poll set a baseline; later ones are activity.
+	baseline := !o.polled
+	o.polled = true
+
+	attachedBy := map[string][]string{}
+	for _, c := range s.clients {
+		if c.ConnectionState == "lost" {
+			continue
+		}
+		for _, sid := range c.SessionIDs {
+			attachedBy[sid] = append(attachedBy[sid], c.ClientID)
 		}
 	}
 
-	attached := 0
-	seen := map[string]bool{}
-	for _, c := range s.clients {
-		if c.ConnectionState == "lost" || len(c.SessionIDs) == 0 {
-			continue
+	seen := map[string]*sessionState{}
+	out := make([]Session, 0, len(s.sessions))
+	for _, ss := range s.sessions {
+		st, known := o.sessions[ss.id]
+		if !known {
+			start := now
+			if baseline {
+				start = o.started
+			}
+			st = &sessionState{lastActive: start, clients: map[string]bool{}, blocks: map[string]*blockState{}}
 		}
-		attached++
-		seen[c.ClientID] = true
-		if !o.clients[c.ClientID] {
+		seen[ss.id] = st
+		out = append(out, st.update(now, ss, attachedBy[ss.id], baseline))
+	}
+	o.sessions = seen
+	slices.SortFunc(out, func(a, b Session) int { return strings.Compare(a.ID, b.ID) })
+	o.status = Status{ObservedTime: now, ServerUp: true, Sessions: out}
+}
+
+func (st *sessionState) update(now time.Time, ss sessionSnapshot, clients []string, baseline bool) Session {
+	active := func(t time.Time) {
+		if t.After(st.lastActive) {
+			st.lastActive = t
+		}
+	}
+
+	attached := map[string]bool{}
+	for _, id := range clients {
+		attached[id] = true
+		if !st.clients[id] {
 			active(now)
 		}
 	}
-	o.clients = seen
-	if attached > 0 {
-		o.lastClient = now
+	st.clients = attached
+	if len(attached) > 0 {
+		st.lastClient = now
 	}
 
 	var programs []Program
 	working, reporting := false, false
 	var latestRecord, latestQuiet time.Time
-	alive := map[string]*blockState{}
-	for sessionID, blocks := range s.blocks {
-		for _, b := range blocks {
-			st, known := o.blocks[b.id]
-			if !known {
-				st = &blockState{signature: b.signature, lastChange: now}
-				// A new terminal is activity; terminals found on the first poll are not.
-				if len(o.blocks) > 0 || o.status.ServerUp {
-					active(now)
-				} else {
-					st.lastChange = o.started
-				}
-			} else if st.signature != b.signature {
-				st.signature = b.signature
-				st.lastChange = now
-				active(now)
+	blocks := map[string]*blockState{}
+	for _, b := range ss.blocks {
+		bst, known := st.blocks[b.id]
+		switch {
+		case !known && baseline:
+			bst = &blockState{signature: b.signature, lastChange: st.lastActive}
+		case !known:
+			bst = &blockState{signature: b.signature, lastChange: now}
+			active(now)
+		case bst.signature != b.signature:
+			bst.signature = b.signature
+			bst.lastChange = now
+			active(now)
+		}
+		blocks[b.id] = bst
+		if len(b.records) == 0 && bst.lastChange.After(latestQuiet) {
+			latestQuiet = bst.lastChange
+		}
+		for _, r := range b.records {
+			reporting = true
+			if r.State == "working" {
+				working = true
 			}
-			st.reporting = len(b.records) > 0
-			alive[b.id] = st
-			if !st.reporting && st.lastChange.After(latestQuiet) {
-				latestQuiet = st.lastChange
+			if r.UpdatedAt.After(latestRecord) {
+				latestRecord = r.UpdatedAt
 			}
-			for _, r := range b.records {
-				reporting = true
-				if r.State == "working" {
-					working = true
-				}
-				if r.UpdatedAt.After(latestRecord) {
-					latestRecord = r.UpdatedAt
-				}
-				app := r.EffectiveApp
-				if app == "" {
-					app = r.App
-				}
-				programs = append(programs, Program{
-					Session: s.sessions[sessionID], Block: b.id, App: app, State: r.State, Kind: r.Kind,
-					Title: truncate(r.Title, maxMessage), Message: truncate(r.Msg, maxMessage), UpdatedAt: r.UpdatedAt,
-				})
+			app := r.EffectiveApp
+			if app == "" {
+				app = r.App
 			}
+			programs = append(programs, Program{
+				Block: b.id, App: app, State: r.State, Kind: r.Kind,
+				Title: truncate(r.Title, maxMessage), Message: truncate(r.Msg, maxMessage), UpdatedAt: r.UpdatedAt,
+			})
 		}
 	}
-	o.blocks = alive
+	st.blocks = blocks
 	active(latestRecord)
 
-	state := StateNone
-	var waitingSince time.Time
+	out := Session{ID: SessionID(ss.id), Label: ss.label, AttachedClients: len(attached), AgentState: StateNone, Programs: programs}
 	switch {
 	case working:
-		state = StateWorking
+		out.AgentState = StateWorking
 		active(now)
 	case reporting:
-		state = StateWaiting
+		out.AgentState = StateWaiting
 		// Output from terminals without status, such as a build, also holds the session.
-		waitingSince = maxTime(o.started, latestRecord, o.lastClient, latestQuiet)
+		out.WaitingSince = maxTime(latestRecord, st.lastClient, latestQuiet)
 	}
-
-	sessions := make([]string, 0, len(s.sessions))
-	for _, label := range s.sessions {
-		sessions = append(sessions, label)
-	}
-	sort.Strings(sessions)
-
-	o.status = Status{
-		Sessions:         sessions,
-		ObservedTime:     now,
-		ServerUp:         true,
-		LastActivityTime: o.lastActive,
-		AttachedClients:  attached,
-		AgentState:       state,
-		WaitingSince:     waitingSince,
-		Programs:         programs,
-		TailnetName:      o.status.TailnetName,
-	}
+	out.LastActivityTime = st.lastActive
+	return out
 }
 
 func maxTime(ts ...time.Time) time.Time {

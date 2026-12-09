@@ -12,3 +12,6 @@
 # Re-include Go module files
 !go.mod
 !go.sum
+
+# Scripts copied into the rex-server image
+!images/rex-server/rex-server-start

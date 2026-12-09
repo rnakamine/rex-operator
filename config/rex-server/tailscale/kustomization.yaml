@@ -1,0 +1,49 @@
+# Puts the rex-server on your tailnet with a Tailscale sidecar in userspace mode.
+# Create the auth key Secret first:
+#   kubectl -n rex create secret generic tailscale --from-literal=authkey=tskey-auth-...
+# Connect with: rex -S rex-server.<tailnet>.ts.net
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+patches:
+- target:
+    kind: StatefulSet
+    name: rex-server
+  patch: |-
+    - op: add
+      path: /spec/template/spec/initContainers
+      value:
+      - name: tailscale
+        image: tailscale/tailscale:stable
+        restartPolicy: Always
+        env:
+        - {name: TS_USERSPACE, value: "true"}
+        - {name: TS_SOCKET, value: /run/tailscale/tailscaled.sock}
+        - {name: TS_STATE_DIR, value: /home/rex/.local/state/tailscale}
+        - {name: TS_KUBE_SECRET, value: ""}
+        - {name: TS_AUTH_ONCE, value: "true"}
+        - {name: TS_HOSTNAME, value: rex-server}
+        - name: TS_AUTHKEY
+          valueFrom: {secretKeyRef: {name: tailscale, key: authkey}}
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities: {drop: [ALL]}
+        volumeMounts:
+        - {name: home, mountPath: /home/rex}
+        - {name: tailscale-run, mountPath: /run/tailscale}
+        - {name: tmp, mountPath: /tmp}
+    - op: add
+      path: /spec/template/spec/volumes/-
+      value: {name: tailscale-run, emptyDir: {}}
+    - op: add
+      path: /spec/template/spec/volumes/-
+      value: {name: tmp, emptyDir: {}}
+    - op: add
+      path: /spec/template/spec/containers/0/env
+      value:
+      - {name: TS_SOCKET, value: /run/tailscale/tailscaled.sock}
+      # Set to "true" when the auth key is tagged, so tailnet members other than the owner can connect.
+      - {name: REX_TAILNET_MEMBERS, value: "false"}
+    - op: add
+      path: /spec/template/spec/containers/0/volumeMounts/-
+      value: {name: tailscale-run, mountPath: /run/tailscale}

@@ -1,34 +1,20 @@
-# Put coding agent credentials in a Secret; every key becomes an environment variable.
-# For example, for Claude Code with a subscription (token from `claude setup-token`):
-#   hack/set-secret-key.sh agent-credentials CLAUDE_CODE_OAUTH_TOKEN
-apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: dev-setup
-data:
-  setup.sh: |
-    #!/bin/sh
-    set -eu
-    git config --global user.name "Rex Session"
-    git config --global init.defaultBranch main
-    echo "setup ran at $(date -u)" >> "$HOME/setup.log"
----
+# RexSessions are normally created by rex-server panes, with an empty spec that the
+# operator fills from the namespace's rex-session-defaults ConfigMap. This one sets its
+# own fields, as you would to pre-provision a worker or to override the defaults.
+# A RexSession without the session-id label is bound to no Rex session: nothing attaches
+# to it until a pane on the rex-server with the same label opens it.
 apiVersion: rex.rnakamine.github.io/v1alpha1
 kind: RexSession
 metadata:
-  name: dev
+  name: hello
+  namespace: rex
 spec:
   repo:
     url: https://github.com/octocat/Hello-World.git
-  setupScript:
-    name: dev-setup
-    key: setup.sh
   envFrom:
   - secretRef:
       name: agent-credentials
       optional: true
-  storage:
-    size: 5Gi
   resources:
     requests:
       cpu: 250m
@@ -36,5 +22,4 @@ spec:
     limits:
       memory: 4Gi
   idle:
-    timeout: 30m
-    waitingTimeout: 10m
+    timeout: 1h
