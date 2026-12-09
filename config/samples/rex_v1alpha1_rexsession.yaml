@@ -1,0 +1,25 @@
+# RexSessions are normally created by rex-server panes, with an empty spec that the
+# operator fills from the namespace's rex-session-defaults ConfigMap. This one sets its
+# own fields, as you would to pre-provision a worker or to override the defaults.
+# A RexSession without the session-id label is bound to no Rex session: nothing attaches
+# to it until a pane on the rex-server with the same label opens it.
+apiVersion: rex.rnakamine.github.io/v1alpha1
+kind: RexSession
+metadata:
+  name: hello
+  namespace: rex
+spec:
+  repo:
+    url: https://github.com/octocat/Hello-World.git
+  envFrom:
+  - secretRef:
+      name: agent-credentials
+      optional: true
+  resources:
+    requests:
+      cpu: 250m
+      memory: 512Mi
+    limits:
+      memory: 4Gi
+  idle:
+    timeout: 1h

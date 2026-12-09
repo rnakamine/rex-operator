@@ -1,0 +1,73 @@
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: rex-server
+spec:
+  replicas: 1
+  serviceName: rex-server
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: rex-server
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: rex-server
+    spec:
+      serviceAccountName: rex-server
+      enableServiceLinks: false
+      securityContext:
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        runAsNonRoot: true
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      # Rex saves its sessions on SIGTERM before exiting.
+      terminationGracePeriodSeconds: 30
+      containers:
+      - name: rex
+        image: rex-server:latest
+        ports:
+        - name: rex-loopback
+          containerPort: 7296
+        readinessProbe:
+          exec:
+            command: [rex, -S, unix:///run/rex/server.sock, --autostart=false, server, status]
+          periodSeconds: 10
+          timeoutSeconds: 5
+        resources:
+          requests: {cpu: 50m, memory: 128Mi}
+          limits: {memory: 512Mi}
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities: {drop: [ALL]}
+        volumeMounts:
+        - {name: home, mountPath: /home/rex}
+        - {name: rex-run, mountPath: /run/rex}
+      - name: agent
+        image: rex-server:latest
+        command: [/usr/local/bin/agent, --rex-server, unix:///run/rex/server.sock]
+        ports:
+        - name: agent
+          containerPort: 7298
+        resources:
+          requests: {cpu: 10m, memory: 32Mi}
+          limits: {memory: 128Mi}
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities: {drop: [ALL]}
+        volumeMounts:
+        - {name: rex-run, mountPath: /run/rex}
+      volumes:
+      - name: rex-run
+        emptyDir: {}
+  # Rex keeps its sessions, windows and panes here; tailscaled keeps its node state here too.
+  volumeClaimTemplates:
+  - metadata:
+      name: home
+    spec:
+      accessModes: [ReadWriteOnce]
+      resources:
+        requests:
+          storage: 1Gi

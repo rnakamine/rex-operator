@@ -1,0 +1,12 @@
+# The operator reads session activity from the agent through this Service.
+apiVersion: v1
+kind: Service
+metadata:
+  name: rex-server
+spec:
+  selector:
+    app.kubernetes.io/name: rex-server
+  ports:
+  - name: agent
+    port: 7298
+    targetPort: agent

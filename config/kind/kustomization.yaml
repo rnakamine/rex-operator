@@ -1,0 +1,23 @@
+# Local images loaded with `kind load`, for development on kind.
+resources:
+- ../default
+- ../rex-server
+images:
+- name: controller
+  newName: rex-operator
+  newTag: dev
+- name: rex-server
+  newTag: dev
+patches:
+- target:
+    kind: Deployment
+    name: controller-manager
+  patch: |-
+    - op: add
+      path: /spec/template/spec/containers/0/imagePullPolicy
+      value: IfNotPresent
+    - op: replace
+      path: /spec/template/spec/containers/0/env
+      value:
+      - name: WORKER_IMAGE
+        value: rex-worker:dev
